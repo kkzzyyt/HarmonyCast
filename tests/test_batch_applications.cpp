@@ -200,14 +200,21 @@ static void testPage(const QString& folder) {
     check(start->isEnabled() && table->rowCount() == 2 && table->columnCount() == 5, "install preview not synchronized");
     resetCommands();
     bool identifiesTargets = false;
+    bool identifiesPackage = false;
+    bool defaultsToCancel = false;
+    const auto expectedPath = QDir::toNativeSeparators(QFileInfo(path).canonicalFilePath());
     QTimer::singleShot(0, [&] {
         if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-            identifiesTargets = dialog->text().contains("192.0.2.21:8710") && dialog->text().contains("192.0.2.22:8710") &&
-                dialog->text().contains(path) && dialog->defaultButton() == dialog->button(QMessageBox::No);
+            identifiesTargets = dialog->text().contains("192.0.2.21:8710") && dialog->text().contains("192.0.2.22:8710");
+            identifiesPackage = !expectedPath.isEmpty() && dialog->text().contains(expectedPath);
+            defaultsToCancel = dialog->defaultButton() == dialog->button(QMessageBox::No);
             dialog->button(QMessageBox::No)->click();
         }
     });
-    start->click(); check(identifiesTargets && !page.isRunning() && commands().isEmpty(), "installation confirmation omits targets or runs after cancellation");
+    start->click();
+    check(identifiesTargets, "installation confirmation omits targets");
+    check(identifiesPackage, "installation confirmation omits the native installation file path");
+    check(defaultsToCancel && !page.isRunning() && commands().isEmpty(), "installation confirmation must default to cancel and run no commands on cancel");
     bool live = false;
     auto* runner = page.findChild<InspectionRunner*>();
     QObject::connect(runner, &InspectionRunner::targetChanged, &page, [&](int index) {
