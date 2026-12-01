@@ -20,6 +20,7 @@ public:
                             std::shared_ptr<DeviceClient> android = nullptr);
     [[nodiscard]] bool isRunning() const { return m_runner->isRunning(); }
     bool importFile(const QString& path, QString* error = nullptr);
+    bool appendFile(const QString& path, QString* error = nullptr);
     bool exportCsv(const QString& path, QString* error = nullptr) const;
     bool setInstallationFiles(const QStringList& paths, QString* error = nullptr);
 
@@ -28,6 +29,9 @@ signals:
 
 private:
     void updateInput();
+    bool loadFile(const QString& path, bool append, QString* error);
+    QStringList inputEndpoints() const;
+    void replaceInput(const QString& text);
     void startInspection();
     void updateRow(int index);
     void updateSummary(bool stopped);
@@ -64,6 +68,10 @@ private:
     QProgressBar* m_progress;
     QTableWidget* m_table;
     QPushButton* m_import_button;
+    QPushButton* m_append_button;
+    QPushButton* m_normalize_button;
+    QPushButton* m_copy_targets_button;
+    QPushButton* m_clear_targets_button;
     QPushButton* m_start_button;
     QPushButton* m_stop_button;
     QPushButton* m_export_button;

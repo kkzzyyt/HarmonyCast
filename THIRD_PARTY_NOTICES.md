@@ -35,7 +35,7 @@ and `NOTICE`. The files below retain their original licenses and attribution.
 
 - Source: https://github.com/richgel999/miniz, tag `3.0.2`, commit `293d4db1b7d0ffee9756d035b9ac6f7431ef8492`.
 - Copyright (c) 2013-2014 RAD Game Tools and Valve Software; copyright (c) 2010-2014 Rich Geldreich and Tenacious Software LLC. Licensed under the MIT license; retained in `third_party/miniz/LICENSE` and `licenses/miniz-LICENSE.txt`.
-- The native device inventory importer uses only in-memory ZIP reading/decompression for XLSX. Compression, archive writing, stdio and zlib-compatible APIs are disabled. The static `miniz_export.h` matches the upstream generated export configuration; all other vendored files are unmodified.
+- The desktop device inventory importer uses in-memory ZIP reading/decompression for XLSX. The DRM capture helper uses the low-level DEFLATE compressor, and the desktop decodes its frames with the existing miniz decompressor. Archive writing, stdio and zlib-compatible APIs are disabled. The static `miniz_export.h` matches the upstream generated export configuration. All other vendored files are unmodified.
 
 ## macOS Intel runtime
 

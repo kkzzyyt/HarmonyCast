@@ -2,8 +2,10 @@
 #include "harmonycast/InspectionPage.h"
 #include "harmonycast/MainWindow.h"
 #include <QApplication>
+#include <QClipboard>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
@@ -370,11 +372,24 @@ static void testCleanupPage(const QString& log, const QString& directory) {
     bool confirmed = false;
     QTimer::singleShot(0, &page, [&] {
         auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if (dialog) { confirmed = dialog->text().contains("com.yarward.etnbedsideoh") && dialog->text().contains("数据"); dialog->button(QMessageBox::No)->click(); }
+        if (dialog) {
+            confirmed = dialog->text().contains("com.yarward.etnbedsideoh") && dialog->text().contains("数据") &&
+                dialog->text().contains("192.0.2.11:8710") && dialog->defaultButton() == dialog->button(QMessageBox::No);
+            dialog->button(QMessageBox::No)->click();
+        }
     });
     const auto offset = readFile(log).size();
     start->click();
     check(confirmed && !page.isRunning() && readFile(log).size() == offset, "declining cleanup still executes commands");
+    QTimer::singleShot(0, &page, [&] {
+        if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            input->setPlainText("192.0.2.12");
+            dialog->button(QMessageBox::Yes)->click();
+        }
+    });
+    start->click();
+    check(!page.isRunning() && readFile(log).size() == offset, "changed batch targets execute under a stale confirmation");
+    input->setPlainText("192.0.2.11");
     QTimer::singleShot(0, &page, [&] {
         if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) dialog->button(QMessageBox::Yes)->click();
     });
@@ -451,6 +466,8 @@ static void testPage(const QString& directory) {
     check(table->rowCount() == 2 && exportButton->isEnabled(), "UI results or export state missing");
     check(table->columnCount() == 18 && table->item(0, 7)->text() == "YH-H36M01" &&
           table->item(0, 16)->text() == "MCU-1.9.3", "inspection model or MCU firmware column is incorrect");
+    check(table->isColumnHidden(3) && table->isColumnHidden(4) && table->isColumnHidden(5) && !table->isColumnHidden(7),
+          "inspection location columns are visible or an operational column was hidden");
     check(table->item(0, 0)->text() == "192.0.2.1" && table->item(0, 1)->text() == "完成" &&
           table->item(0, 6)->text() == "90061" && table->item(0, 8)->text() == "YH-H35MS01_v1.0" &&
           table->item(0, 9)->text().contains("aa:bb:cc:dd:ee:01") && table->item(0, 11)->text() == "2048.00" &&
@@ -542,6 +559,11 @@ static void testInventoryPage(const QString& directory) {
     check(csv.contains("科室") && csv.contains("内科") && csv.contains("外科") && csv.contains("002"), "CSV loses inventory metadata");
     task->setCurrentIndex(task->findData(int(InspectionTask::UninstallApplications)));
     check(table->rowCount() == 1, "duplicate inventory rows would uninstall the same device twice");
+    check(!table->isColumnHidden(3) && !table->isColumnHidden(4) && !table->isColumnHidden(5),
+          "hiding inspection metadata also hides application result columns");
+    task->setCurrentIndex(task->findData(int(InspectionTask::Inspect)));
+    check(table->isColumnHidden(3) && table->isColumnHidden(4) && table->isColumnHidden(5) &&
+          table->item(1, 3)->text() == "外科", "restoring inspection shows location columns or loses imported metadata");
     const auto artifacts = qEnvironmentVariable("HC_INSPECTION_ARTIFACTS");
     if (!artifacts.isEmpty()) {
         task->setCurrentIndex(task->findData(int(InspectionTask::Inspect)));
@@ -549,6 +571,77 @@ static void testInventoryPage(const QString& directory) {
         page.show(); QCoreApplication::processEvents();
         check(page.grab().save(artifacts + "/inspection-inventory.png"), "inventory preview unavailable");
     }
+}
+
+static void testIpListTools(const QString& directory) {
+    InspectionPage page(std::make_shared<HdcClient>(QCoreApplication::applicationFilePath().toStdString()));
+    auto* input = page.findChild<QPlainTextEdit*>("InspectionTargets");
+    auto* normalize = page.findChild<QPushButton*>("InspectionNormalizeTargets");
+    auto* clear = page.findChild<QPushButton*>("InspectionClearTargets");
+    auto* copy = page.findChild<QPushButton*>("InspectionCopyTargets");
+    auto* append = page.findChild<QPushButton*>("InspectionAppend");
+    auto* summary = page.findChild<QLabel*>("InspectionInputSummary");
+    auto* table = page.findChild<QTableWidget*>("InspectionResults");
+    check(input && normalize && clear && copy && append && summary && table, "inspection IP list tools missing");
+    const QString raw = "192.0.2.10 # comment\n192.0.2.2:9000\n192.0.2.10\n";
+    input->setPlainText(raw);
+    check(summary->text().contains("重复 1"), "duplicate IP count is not visible");
+    normalize->click();
+    check(input->toPlainText() == "192.0.2.10:8710\n192.0.2.2:9000", "normalize loses input order or distinct ports");
+    input->undo();
+    check(input->toPlainText() == raw, "normalizing IPs cannot be undone");
+    input->redo();
+    copy->click();
+    check(QApplication::clipboard()->text() == input->toPlainText(), "copy does not use canonical deduplicated endpoints");
+    input->appendPlainText("invalid");
+    check(!normalize->isEnabled() && !copy->isEnabled(), "list tools silently discard invalid addresses");
+    clear->click();
+    check(input->toPlainText().isEmpty() && table->rowCount() == 0 && !normalize->isEnabled(), "clear leaves pending IPs");
+
+    auto write = [&](const QString& filename, const QByteArray& data) {
+        QFile file(directory + '/' + filename);
+        check(file.open(QIODevice::WriteOnly), "IP list fixture unavailable");
+        file.write(data);
+        return file.fileName();
+    };
+    const auto inventory = write("append-inventory.csv", QString(
+        "ip,deptname,bedname,roomname\n192.0.2.10,内科,001,101\n192.0.2.10,外科,002,102\n").toUtf8());
+    QString error;
+    check(page.importFile(inventory, &error), "initial inventory import failed");
+    const auto textFile = write("append-ips.txt", "192.0.2.10\n192.0.2.20:9000\n");
+    check(page.appendFile(textFile, &error), "TXT list could not be appended");
+    check(table->rowCount() == 3 && table->item(0, 3)->text() == "内科" &&
+          table->item(1, 4)->text() == "002" && table->item(2, 0)->text() == "192.0.2.20",
+          "appending IPs loses inventory metadata or repeats an endpoint");
+    check(page.appendFile(inventory, &error) && table->rowCount() == 3,
+          "appending the same inventory duplicates identical metadata rows");
+    const QString previous = input->toPlainText();
+    const auto invalid = write("invalid-append.txt", "192.0.2.30\ninvalid\n");
+    check(!page.appendFile(invalid, &error) && !error.isEmpty() && input->toPlainText() == previous &&
+          table->rowCount() == 3, "failed append partially mutates the input or inventory");
+    const auto brokenUtf16 = write("broken-utf16.txt", QByteArray::fromHex("fffe31"));
+    check(!page.appendFile(brokenUtf16, &error) && !error.isEmpty() && input->toPlainText() == previous,
+          "incomplete UTF-16 mutates the list");
+    const auto bigFile = write("oversized-ips.txt", QByteArray(InspectionReport::MaxImportBytes + 1, ' '));
+    check(!page.appendFile(bigFile, &error) && input->toPlainText() == previous, "oversized file mutates the list");
+    const auto utf16be = write("big-endian-ips.txt", QByteArray::fromHex("feff003100390032002e0030002e0032002e00310030"));
+    check(InspectionReport::readTargetFile(utf16be, &error) == QString("192.0.2.10"), "UTF-16 BE is not decoded");
+    normalize->click();
+    check(table->rowCount() == 3 && table->item(1, 3)->text() == "外科", "normalization loses per-bed metadata");
+    page.findChild<QPushButton*>("InspectionStart")->click();
+    check(!normalize->isEnabled() && !clear->isEnabled() && !append->isEnabled(), "running batch leaves list mutation enabled");
+    check(!page.appendFile(textFile, &error), "running batch accepts an appended list");
+    waitUntil([&] { return !page.isRunning(); });
+    clear->click();
+    input->setPlainText("192.0.2.10");
+    check(table->rowCount() == 1 && table->item(0, 3)->text().isEmpty(), "clear retains stale inventory metadata");
+    const auto prior = input->toPlainText();
+    input->appendPlainText("invalid");
+    check(!page.appendFile(textFile, &error) && input->toPlainText() == prior + "\ninvalid",
+          "append silently removes invalid existing input");
+    input->setPlainText(QString(InspectionReport::MaxImportBytes + 1, ' '));
+    check(!page.appendFile(textFile, &error) && error.contains("1 MiB"), "oversized existing input accepts append");
+    check(page.importFile(textFile, &error) && table->rowCount() == 2, "replacement cannot recover from oversized input");
 }
 
 static int fakeHdc(int argc, char** argv) {
@@ -623,6 +716,7 @@ int main(int argc, char** argv) {
         testBatchApplicationCleanup(temporary.filePath("commands.log"), temporary.path());
         testPage(temporary.path());
         testInventoryPage(temporary.path());
+        testIpListTools(temporary.path());
         testCleanupPage(temporary.filePath("commands.log"), temporary.path());
         testCleanupLiveStatus();
         std::cout << "Inspection tests passed\n";

@@ -12,7 +12,7 @@ API10_IMPORTS = {
 }
 
 
-def validate(path: Path, bits: int, machine: int):
+def validate(path: Path, bits: int, machine: int, expected_libraries=None, expected_native_imports=None):
     data = path.read_bytes()
     if data[:6] != b"\x7fELF" + bytes((2 if bits == 64 else 1, 1)):
         raise ValueError(f"{path.name}: unexpected ELF format")
@@ -46,11 +46,15 @@ def validate(path: Path, bits: int, machine: int):
                 undefined = symbol[3] == 0 if bits == 64 else symbol[5] == 0
                 if undefined and symbol[0]:
                     imports.add(string(table, symbol[0]))
-    if libraries != {"libnative_avscreen_capture.so", "libnative_buffer.so", "libc.so"}:
+    if expected_libraries is None:
+        expected_libraries = {"libnative_avscreen_capture.so", "libnative_buffer.so", "libc.so"}
+    if expected_native_imports is None:
+        expected_native_imports = API10_IMPORTS
+    if libraries != expected_libraries:
         raise ValueError(f"{path.name}: unsupported dependencies: {sorted(libraries)}")
     native_imports = {symbol for symbol in imports if symbol.startswith("OH_")}
-    if native_imports != API10_IMPORTS:
-        raise ValueError(f"{path.name}: unexpected native imports: {sorted(native_imports ^ API10_IMPORTS)}")
+    if native_imports != expected_native_imports:
+        raise ValueError(f"{path.name}: unexpected native imports: {sorted(native_imports ^ expected_native_imports)}")
     return len(native_imports)
 
 

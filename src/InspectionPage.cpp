@@ -7,6 +7,8 @@
 #include <QFontDatabase>
 #include <QFrame>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
@@ -20,6 +22,10 @@
 #include <QCheckBox>
 #include <QSet>
 #include <QScrollBar>
+#include <QApplication>
+#include <QClipboard>
+#include <QSignalBlocker>
+#include <QTextCursor>
 #include <algorithm>
 
 namespace harmonycast {
@@ -37,7 +43,7 @@ InspectionPage::InspectionPage(std::shared_ptr<DeviceClient> hdc, QWidget* paren
     splitter->setHandleWidth(8);
     auto* inputCard = new QFrame;
     inputCard->setObjectName("InfoCard");
-    inputCard->setMinimumWidth(224);
+    inputCard->setMinimumWidth(280);
     auto* inputLayout = new QVBoxLayout(inputCard);
     inputLayout->setContentsMargins(16, 16, 16, 16);
     inputLayout->setSpacing(12);
@@ -45,12 +51,17 @@ InspectionPage::InspectionPage(std::shared_ptr<DeviceClient> hdc, QWidget* paren
     inputHeading->setSpacing(8);
     inputHeading->addWidget(IconManager::label("设备清单", "CardTitle"));
     inputHeading->addStretch();
-    m_import_button = IconManager::button("导入清单");
+    m_import_button = IconManager::button("导入");
+    m_import_button->setToolTip("导入新清单，替换当前 IP 列表");
     m_import_button->setFixedHeight(32);
     m_import_button->setIcon(IconManager::makeSvgIcon(
         "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><polyline points=\"14 2 14 8 20 8\"/>",
         "#8295a9", "none", 2, 16));
     inputHeading->addWidget(m_import_button);
+    m_append_button = IconManager::button("追加", "InspectionAppend");
+    m_append_button->setFixedHeight(32);
+    m_append_button->setToolTip("追加 Excel / CSV / TXT，保留当前 IP 和清单信息");
+    inputHeading->addWidget(m_append_button);
     inputLayout->addLayout(inputHeading);
     m_task = new QComboBox(this);
     m_task->setObjectName("InspectionTask");
@@ -110,9 +121,37 @@ InspectionPage::InspectionPage(std::shared_ptr<DeviceClient> hdc, QWidget* paren
     m_input->setPlaceholderText("192.168.1.10\n192.168.1.11\n192.168.1.12:9000");
     m_input->setLineWrapMode(QPlainTextEdit::NoWrap);
     inputLayout->addWidget(m_input, 1);
+    auto* targetActions = new QHBoxLayout;
+    targetActions->setSpacing(8);
+    m_normalize_button = IconManager::button("整理去重", "InspectionNormalizeTargets");
+    m_normalize_button->setToolTip("统一为 IP:端口，每行一台，保留输入顺序；可撤销");
+    m_copy_targets_button = IconManager::button("复制", "InspectionCopyTargets");
+    m_copy_targets_button->setToolTip("复制有效且不重复的 IP:端口，可粘贴到设备中心");
+    m_clear_targets_button = IconManager::button("清空", "InspectionClearTargets");
+    m_clear_targets_button->setToolTip("清空 IP 及导入的科室、床位、房间信息");
+    for (auto* button : {m_normalize_button, m_copy_targets_button, m_clear_targets_button}) {
+        button->setFixedHeight(32);
+        targetActions->addWidget(button);
+    }
+    inputLayout->addLayout(targetActions);
+    connect(m_normalize_button, &QPushButton::clicked, this, [this] {
+        if (!isRunning() && m_import.errors.isEmpty()) replaceInput(inputEndpoints().join('\n'));
+    });
+    connect(m_copy_targets_button, &QPushButton::clicked, this, [this] {
+        if (!m_import.targets.empty() && m_import.errors.isEmpty()) QApplication::clipboard()->setText(inputEndpoints().join('\n'));
+    });
+    connect(m_clear_targets_button, &QPushButton::clicked, this, [this] {
+        if (isRunning()) return;
+        m_inventory_targets.clear();
+        m_input->clear();
+        updateInput();
+        m_file_label->setText("导入 Excel / CSV / TXT 或粘贴 IP");
+        m_file_label->setToolTip({});
+    });
     m_port_hint = IconManager::label("默认端口 8710\n支持 IP:端口、# 注释，重复地址自动去重", "Muted", true);
     inputLayout->addWidget(m_port_hint);
     m_input_summary = IconManager::label("有效 0 台", "Muted", true);
+    m_input_summary->setObjectName("InspectionInputSummary");
     inputLayout->addWidget(m_input_summary);
     m_input_errors = IconManager::label("", "Muted", true);
     m_input_errors->setTextFormat(Qt::PlainText);
@@ -185,7 +224,7 @@ InspectionPage::InspectionPage(std::shared_ptr<DeviceClient> hdc, QWidget* paren
     splitter->addWidget(resultCard);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
-    splitter->setSizes({248, 760});
+    splitter->setSizes({296, 760});
     layout->addWidget(splitter, 1);
 
     connect(m_input, &QPlainTextEdit::textChanged, this, &InspectionPage::updateInput);
@@ -202,6 +241,12 @@ InspectionPage::InspectionPage(std::shared_ptr<DeviceClient> hdc, QWidget* paren
         if (path.isEmpty()) return;
         QString error;
         if (!importFile(path, &error)) QMessageBox::warning(this, "导入失败", error);
+    });
+    connect(m_append_button, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, "追加设备清单", {}, "设备清单 (*.xlsx *.xls *.csv *.tsv *.txt);;所有文件 (*)");
+        if (path.isEmpty()) return;
+        QString error;
+        if (!appendFile(path, &error)) QMessageBox::warning(this, "追加失败", error);
     });
     connect(m_select_install_button, &QPushButton::clicked, this, [this] {
         const bool android = DevicePlatform(m_platform->currentData().toInt()) == DevicePlatform::Android;
@@ -235,6 +280,7 @@ InspectionPage::InspectionPage(std::shared_ptr<DeviceClient> hdc, QWidget* paren
         m_task->setEnabled(!running);
         for (auto* checkbox : m_cleanup_packages) checkbox->setEnabled(!running);
         m_import_button->setEnabled(!running);
+        m_append_button->setEnabled(!running);
         m_stop_button->setEnabled(running);
         m_export_button->setEnabled(!running && !m_runner->results().empty());
         updateInput();
@@ -252,47 +298,101 @@ InspectionPage::InspectionPage(std::shared_ptr<DeviceClient> hdc, QWidget* paren
 }
 
 bool InspectionPage::importFile(const QString& path, QString* error) {
+    return loadFile(path, false, error);
+}
+
+bool InspectionPage::appendFile(const QString& path, QString* error) {
+    return loadFile(path, true, error);
+}
+
+bool InspectionPage::loadFile(const QString& path, bool append, QString* error) {
     if (error) error->clear();
     auto fail = [&](const QString& reason) { if (error) *error = reason; return false; };
     if (isRunning()) return fail("请先停止当前巡检");
+    const auto platform = DevicePlatform(m_platform->currentData().toInt());
+    const QString current = append ? m_input->toPlainText() : QString{};
+    if (append && (current.size() > InspectionReport::MaxImportBytes || current.toUtf8().size() > InspectionReport::MaxImportBytes))
+        return fail("IP 列表不能超过 1 MiB");
+    const auto existing = InspectionReport::parseTargets(current, platform);
+    if (append && !existing.errors.isEmpty()) return fail("请先修正当前列表中的无效地址");
+    std::vector<InspectionTarget> inventory;
+    QString text;
     if (QFileInfo(path).suffix().compare("txt", Qt::CaseInsensitive) != 0) {
-        const auto inventory = InspectionInventory::read(path, DevicePlatform(m_platform->currentData().toInt()), error);
-        if (!inventory.errors.isEmpty()) return fail(inventory.errors.mid(0, 5).join('\n'));
-        if (inventory.targets.empty()) return fail(error && !error->isEmpty() ? *error : QString("清单中没有有效设备"));
-        m_inventory_targets = inventory.targets;
-        QStringList endpoints; QSet<QString> seen;
-        for (const auto& target : inventory.targets) {
+        const auto imported = InspectionInventory::read(path, platform, error);
+        if (!imported.errors.isEmpty()) return fail(imported.errors.mid(0, 5).join('\n'));
+        if (imported.targets.empty()) return fail(error && !error->isEmpty() ? *error : QString("清单中没有有效设备"));
+        inventory = imported.targets;
+        QStringList endpoints;
+        QSet<QString> seen;
+        for (const auto& target : inventory) {
             if (!seen.contains(target.endpoint())) { endpoints << target.endpoint(); seen.insert(target.endpoint()); }
         }
-        m_input->setPlainText(endpoints.join('\n'));
-        updateInput();
-        m_file_label->setText(QFileInfo(path).fileName()); m_file_label->setToolTip(path);
-        return true;
-    }
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return fail(file.errorString());
-    const auto bytes = file.read(InspectionReport::MaxImportBytes + 1);
-    if (file.error() != QFile::NoError) return fail(file.errorString());
-    if (bytes.size() > InspectionReport::MaxImportBytes) return fail("IP 列表文件不能超过 1 MiB");
-    QString text;
-    if (bytes.startsWith(QByteArray::fromHex("fffe")) || bytes.startsWith(QByteArray::fromHex("feff"))) {
-        if (bytes.size() % 2 != 0) return fail("UTF-16 文件内容不完整");
-        const bool littleEndian = static_cast<unsigned char>(bytes[0]) == 0xff;
-        for (int i = 2; i < bytes.size(); i += 2) {
-            const auto a = static_cast<unsigned char>(bytes[i]);
-            const auto b = static_cast<unsigned char>(bytes[i + 1]);
-            text += QChar(static_cast<ushort>(littleEndian ? (a | b << 8) : (a << 8 | b)));
-        }
+        text = endpoints.join('\n');
     } else {
-        text = QString::fromUtf8(bytes);
-        if (text.startsWith(QChar(0xfeff))) text.remove(0, 1);
+        const auto imported = InspectionReport::readTargetFile(path, error);
+        if (!imported) return false;
+        text = *imported;
     }
-    m_inventory_targets.clear();
-    m_input->setPlainText(text);
+    if (append) {
+        const auto combined = InspectionReport::parseTargets(current + '\n' + text, platform);
+        if (!combined.errors.isEmpty()) return fail(combined.errors.mid(0, 5).join('\n'));
+        std::vector<InspectionTarget> merged;
+        QSet<QString> active;
+        for (const auto& target : existing.targets) active.insert(target.endpoint());
+        // Full inventory rows are distinct; the same IP can describe two beds.
+        // A repeated import of an identical row should not grow the preview.
+        QSet<QString> rows;
+        auto key = [](const InspectionTarget& target) {
+            QJsonArray fields{target.endpoint(), target.deviceType, target.inventoryModel, target.department, target.bed, target.room};
+            return QString::fromUtf8(QJsonDocument(fields).toJson(QJsonDocument::Compact));
+        };
+        for (const auto& target : m_inventory_targets) {
+            if (target.platform != platform || !active.contains(target.endpoint())) continue;
+            const auto identity = key(target);
+            if (!rows.contains(identity)) { rows.insert(identity); merged.push_back(target); }
+        }
+        for (const auto& target : inventory) {
+            const auto identity = key(target);
+            if (!rows.contains(identity)) { rows.insert(identity); merged.push_back(target); }
+        }
+        inventory = std::move(merged);
+        QSet<QString> withInventory;
+        for (const auto& target : inventory) withInventory.insert(target.endpoint());
+        auto recordCount = inventory.size();
+        for (const auto& target : combined.targets) if (!withInventory.contains(target.endpoint())) ++recordCount;
+        if (recordCount > InspectionReport::MaxTargets) return fail("单次最多导入 10000 条清单记录");
+        QStringList endpoints;
+        for (const auto& target : combined.targets) endpoints << target.endpoint();
+        text = endpoints.join('\n');
+        if (text.toUtf8().size() > InspectionReport::MaxImportBytes) return fail("IP 列表不能超过 1 MiB");
+    }
+    m_inventory_targets = std::move(inventory);
+    {
+        const QSignalBlocker blocker(m_input);
+        m_input->setPlainText(text);
+    }
     updateInput();
-    m_file_label->setText(QFileInfo(path).fileName());
+    m_file_label->setText((append ? "已追加：" : "") + QFileInfo(path).fileName());
     m_file_label->setToolTip(path);
     return true;
+}
+
+QStringList InspectionPage::inputEndpoints() const {
+    QStringList endpoints;
+    QSet<QString> seen;
+    for (const auto& target : m_import.targets) {
+        if (!seen.contains(target.endpoint())) { endpoints << target.endpoint(); seen.insert(target.endpoint()); }
+    }
+    return endpoints;
+}
+
+void InspectionPage::replaceInput(const QString& text) {
+    if (text == m_input->toPlainText()) { updateInput(); return; }
+    auto cursor = m_input->textCursor();
+    cursor.beginEditBlock();
+    cursor.select(QTextCursor::Document);
+    cursor.insertText(text);
+    cursor.endEditBlock();
 }
 
 bool InspectionPage::exportCsv(const QString& path, QString* error) const {
@@ -328,8 +428,9 @@ void InspectionPage::updateInput() {
         }
         m_import.targets = std::move(expanded);
     }
-    m_input_summary->setText(QString("有效 %1 台 · 清单 %2 条 · 无效 %3")
-        .arg(deviceCount).arg(m_import.targets.size()).arg(m_import.errors.size()));
+    if (m_import.targets.size() > InspectionReport::MaxTargets) m_import.errors << "单次最多导入 10000 条清单记录";
+    m_input_summary->setText(QString("有效 %1 台 · 重复 %2 · 无效 %3\n清单 %4 条")
+        .arg(deviceCount).arg(m_import.duplicates).arg(m_import.errors.size()).arg(m_import.targets.size()));
     m_input_errors->setVisible(!m_import.errors.isEmpty());
     m_input_errors->setText(m_import.errors.mid(0, 3).join('\n') +
         (m_import.errors.isEmpty() ? QString{} : QStringLiteral("\n请修正无效地址后开始巡检")));
@@ -338,6 +439,9 @@ void InspectionPage::updateInput() {
         !InspectionReport::installationFiles(m_install_files, DevicePlatform(m_platform->currentData().toInt())).isEmpty() :
         task == InspectionTask::Inspect || !selectedCleanupPackages().isEmpty();
     m_start_button->setEnabled(!isRunning() && !m_import.targets.empty() && m_import.errors.isEmpty() && packagesValid);
+    m_normalize_button->setEnabled(!isRunning() && !m_import.targets.empty() && m_import.errors.isEmpty());
+    m_copy_targets_button->setEnabled(!m_import.targets.empty() && m_import.errors.isEmpty());
+    m_clear_targets_button->setEnabled(!isRunning() && !text.isEmpty());
     refreshResults();
 }
 
@@ -371,7 +475,7 @@ void InspectionPage::updateTaskControls() {
     m_application_hint->setText(task == InspectionTask::UninstallApplications ? "卸载应用并删除应用数据，未安装的应用自动跳过" :
         "清除应用数据目录，包含本地配置和登录状态。仅处理设备已安装的所选应用。");
     m_start_button->setText("开始" + InspectionReport::taskName(task));
-    m_input->parentWidget()->setMinimumWidth(task != InspectionTask::Inspect ? 328 : 224);
+    m_input->parentWidget()->setMinimumWidth(task != InspectionTask::Inspect ? 328 : 280);
     updateInput();
 }
 
@@ -408,6 +512,8 @@ void InspectionPage::configureResults(InspectionTask task) {
         for (int i = 0; i < columns.size(); ++i) m_table->setColumnWidth(i, widths[i]);
         m_table->horizontalHeaderItem(7)->setToolTip("设备实际读取的 ICU 硬件型号");
     }
+    for (int column = 0; column < m_table->columnCount(); ++column)
+        m_table->setColumnHidden(column, task == InspectionTask::Inspect && column >= 3 && column <= 5);
 }
 
 void InspectionPage::refreshResults() {
@@ -452,6 +558,25 @@ void InspectionPage::startInspection() {
     const auto targets = m_import.targets;
     const auto task = InspectionTask(m_task->currentData().toInt());
     const auto packages = selectedCleanupPackages();
+    const auto files = m_install_files;
+    const auto platform = m_platform->currentData();
+    QStringList endpoints;
+    for (const auto& target : targets) endpoints << target.endpoint();
+    endpoints.removeDuplicates();
+    const auto deviceSummary = QString("目标设备（%1 台）：\n%2%3")
+        .arg(endpoints.size()).arg(endpoints.mid(0, 6).join('\n'))
+        .arg(endpoints.size() > 6 ? QString("\n另有 %1 台，展开详细信息查看完整列表").arg(endpoints.size() - 6) : QString{});
+    auto confirm = [&](const QString& title, const QString& message) {
+        QMessageBox dialog(QMessageBox::Warning, title, deviceSummary + "\n\n" + message,
+                          QMessageBox::Yes | QMessageBox::No, this);
+        dialog.setTextFormat(Qt::PlainText);
+        dialog.setDefaultButton(QMessageBox::No);
+        dialog.setEscapeButton(QMessageBox::No);
+        dialog.button(QMessageBox::Yes)->setText("确认执行");
+        dialog.button(QMessageBox::No)->setText("取消");
+        dialog.setDetailedText("完整目标设备：\n" + endpoints.join('\n') + "\n\n" + message);
+        return dialog.exec() == QMessageBox::Yes;
+    };
     if (task == InspectionTask::InstallApplications) {
         QString error;
         if (InspectionReport::installationFiles(m_install_files, DevicePlatform(m_platform->currentData().toInt()), &error).isEmpty()) {
@@ -459,19 +584,24 @@ void InspectionPage::startInspection() {
         }
         const auto confirmation = QString("将在 %1 台设备上依次安装：\n\n%2\n\n确认开始？")
             .arg(targets.size()).arg(m_install_files.join('\n'));
-        if (QMessageBox::question(this, "批量安装应用", confirmation, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        if (!confirm("批量安装应用", confirmation + "\n安装或覆盖应用可能影响现有业务和应用数据")) return;
     } else if (task == InspectionTask::UninstallApplications) {
         if (packages.isEmpty()) return;
         const auto confirmation = QString("将在 %1 台设备上卸载以下应用，并删除应用数据：\n\n%2\n\n未安装的应用会跳过，已完成的卸载无法撤销。确认开始？")
             .arg(targets.size()).arg(packages.join('\n'));
-        if (QMessageBox::warning(this, "批量卸载应用", confirmation, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        if (!confirm("批量卸载应用", confirmation)) return;
     } else if (task == InspectionTask::ClearApplicationData) {
         if (packages.isEmpty()) return;
         const auto confirmation = QString("将在列表中的 %1 台设备上，清除以下应用的数据目录：\n\n%2\n\n"
             "这会删除应用的本地配置和登录状态。未安装的应用会跳过，已完成的清理无法撤销。\n\n确认开始？")
             .arg(targets.size()).arg(packages.join('\n'));
-        if (QMessageBox::warning(this, "批量清理应用数据", confirmation,
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        if (!confirm("批量清理应用数据", confirmation)) return;
+    }
+    if (isRunning() || targets != m_import.targets || task != InspectionTask(m_task->currentData().toInt()) ||
+        platform != m_platform->currentData() || packages != selectedCleanupPackages() || files != m_install_files ||
+        !m_import.errors.isEmpty()) {
+        m_activity->setText("任务、设备或应用已变化，请核对清单后重新开始");
+        return;
     }
     configureResults(task);
     m_results_task = task;

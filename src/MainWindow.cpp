@@ -3,6 +3,7 @@
 #include "harmonycast/IconManager.h"
 #include "harmonycast/NetworkDeviceDialog.h"
 #include "harmonycast/DeviceSelector.h"
+#include "harmonycast/DeviceCommandSafety.h"
 #include "harmonycast/LogHighlighter.h"
 #include "harmonycast/Logger.h"
 #include "harmonycast/CrashHandler.h"
@@ -31,6 +32,7 @@
 #include <QMenu>
 #include <QShortcut>
 #include <QInputDialog>
+#include <QDialogButtonBox>
 #include <QScreen>
 #include <QAbstractScrollArea>
 #include <QSignalBlocker>
@@ -439,9 +441,7 @@ void MainWindow::switchModule(int index) {
             QSignalBlocker b(m_hdc_nav);
             m_hdc_nav->setChecked(true);
         }
-        std::string s = currentSerial();
-        if (m_hdc_target_badge) m_hdc_target_badge->setText(s.empty() ? "目标: 未选择设备" : QString("目标: %1").arg(QString::fromStdString(s)));
-        if (m_hdc_target_prefix) m_hdc_target_prefix->setText(s.empty() ? "-t <未选>" : QString("-t %1").arg(QString::fromStdString(s)));
+        updateCommandControls();
     } else if (index == 3) {
         m_page_title->setText("设备巡检");
         m_layout_switcher->hide();
@@ -475,13 +475,6 @@ std::shared_ptr<DeviceClient> MainWindow::currentClient() const {
 
 void MainWindow::updatePlatformControls() {
     const bool android = isAndroidDevice(currentSerial());
-    if (m_hdc_target_prefix) m_hdc_target_prefix->setText(currentSerial().empty() ? QString{} :
-        QString("%1 %2").arg(android ? "-s" : "-t", QString::fromStdString(deviceSerial(currentSerial()))));
-    if (m_hdc_mode_combo) {
-        m_hdc_mode_combo->setItemText(1, android ? "ADB 命令" : "HDC 命令");
-        m_hdc_mode_combo->setToolTip(android ? "默认按 adb shell 执行；安装和文件传输使用 ADB 命令模式" :
-            "默认按 hdc shell 执行；文件传输、安装等主机指令使用 HDC 命令模式");
-    }
     if (m_webview && m_webview_device != currentSerial()) {
         m_webview_device = currentSerial(); ++m_webview_scan_generation;
         ++m_info_generation; m_info_loading = false; m_cached_info = DeviceInfo{};
@@ -514,6 +507,32 @@ void MainWindow::updatePlatformControls() {
     for (auto* button : findChildren<QPushButton*>()) {
         if (button->property("requiresIcu").toBool()) button->setEnabled(!android);
         if (button->objectName() == "ClearAppData") button->setText(android ? "清除应用数据..." : "清除缓存...");
+    }
+    updateCommandControls();
+}
+
+void MainWindow::updateCommandControls() {
+    const auto target = currentSerial();
+    const bool selected = !target.empty();
+    const bool android = isAndroidDevice(target);
+    const QString serial = QString::fromStdString(deviceSerial(target));
+    if (m_hdc_tool_label) m_hdc_tool_label->setText(selected ? (android ? "adb" : "hdc") : "工具");
+    if (m_hdc_target_prefix) m_hdc_target_prefix->setText(selected ? QString("%1 %2").arg(android ? "-s" : "-t", serial) : QString{});
+    if (m_hdc_target_badge) m_hdc_target_badge->setText(selected ?
+        QString("目标: %1 · %2").arg(android ? "Android" : "鸿蒙", serial) : QStringLiteral("目标: 未选择设备"));
+    if (m_hdc_desc_label) m_hdc_desc_label->setText(!selected ? "选择设备后自动使用 ADB 或 HDC" :
+        android ? "使用 ADB 连接安卓设备，自动填写目标参数" : "使用 HDC 连接鸿蒙设备，自动填写目标参数");
+    if (m_hdc_mode_combo) {
+        m_hdc_mode_combo->setItemText(1, selected ? (android ? "ADB 命令" : "HDC 命令") : "设备命令");
+        m_hdc_mode_combo->setToolTip(!selected ? "选择设备后自动使用 ADB 或 HDC；shell 用于设备命令" :
+            android ? "shell 用于安卓设备命令；安装和文件传输使用 ADB 命令模式" :
+                      "shell 用于鸿蒙设备命令；安装和文件传输使用 HDC 命令模式");
+    }
+    if (m_hdc_input) {
+        const bool shell = !m_hdc_mode_combo || m_hdc_mode_combo->currentData().toBool();
+        m_hdc_input->setPlaceholderText(!selected ? "选择设备后输入命令" : shell ?
+            (android ? "输入设备命令，如 getprop、ip addr" : "输入设备命令，如 param get、ifconfig") :
+            (android ? "输入 ADB 命令，如 devices -l、pull" : "输入 HDC 命令，如 list targets、file recv"));
     }
 }
 
@@ -1286,10 +1305,8 @@ void MainWindow::copyToClipboard(const QString& text, const QString& hint) {
 
 void MainWindow::startYarwardApp(const QString& bundle, const QString& ability) {
     std::string s = currentSerial();
-    if (s.empty()) return;
-    if (isAndroidDevice(s) && !QRegularExpression(R"(^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$)").match(bundle).hasMatch()) {
-        showToast("请输入完整的 Android 应用包名"); return;
-    }
+    if (!DeviceCommandSafety::isExactPackage(bundle)) { showToast("请输入一个完整应用包名"); return; }
+    if (!confirmDeviceOperation(s, "启动应用", "应用：" + bundle, "将启动此应用，可能切换设备前台并触发业务处理")) return;
     showToast(QString("正在启动应用 %1…").arg(bundle));
     currentClient()->executeAsync(isAndroidDevice(s) ?
         std::vector<std::string>{"shell", "monkey", "-p", bundle.toStdString(), "-c", "android.intent.category.LAUNCHER", "1"} :
@@ -1305,10 +1322,8 @@ void MainWindow::startYarwardApp(const QString& bundle, const QString& ability) 
 
 void MainWindow::stopYarwardApp(const QString& bundle) {
     std::string s = currentSerial();
-    if (s.empty()) return;
-    if (isAndroidDevice(s) && !QRegularExpression(R"(^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$)").match(bundle).hasMatch()) {
-        showToast("请输入完整的 Android 应用包名"); return;
-    }
+    if (!DeviceCommandSafety::isExactPackage(bundle)) { showToast("请输入一个完整应用包名"); return; }
+    if (!confirmDeviceOperation(s, "停止应用", "应用：" + bundle, "将强制停止此应用，正在运行的业务会中断")) return;
     showToast(QString("正在停止应用 %1…").arg(bundle));
     currentClient()->executeAsync(isAndroidDevice(s) ? std::vector<std::string>{"shell", "am", "force-stop", bundle.toStdString()} :
         std::vector<std::string>{"shell", "aa", "force-stop", bundle.toStdString()}, s, [this, bundle](const CommandResult& r){
@@ -1393,6 +1408,8 @@ void MainWindow::setWatchdogStatusAction(bool stop) {
     std::string s = currentSerial();
     if (s.empty()) return;
     if (isAndroidDevice(s)) { showToast("当前 Android 设备未提供已适配的 ICU 看门狗接口"); return; }
+    if (!confirmDeviceOperation(s, stop ? "禁用看门狗" : "开启看门狗", "ICU 硬件看门狗",
+        stop ? "将暂停硬件看门狗保护，设备异常后可能无法自动恢复" : "将恢复硬件看门狗监控，未正常喂狗可能触发设备复位")) return;
     QString cmd = QString(
         "if [ -e /sys/class/ICU/version/StopWatchDog ]; then echo -n %1 > /sys/class/ICU/version/StopWatchDog; "
         "elif [ -e /sys/class/icu/version/StopWatchDog ]; then echo -n %1 > /sys/class/icu/version/StopWatchDog; "
@@ -1413,6 +1430,7 @@ void MainWindow::feedWatchdogAction() {
     std::string s = currentSerial();
     if (s.empty()) return;
     if (isAndroidDevice(s)) { showToast("当前 Android 设备未提供已适配的 ICU 看门狗接口"); return; }
+    if (!confirmDeviceOperation(s, "手动喂狗", "ICU 硬件看门狗", "将重置看门狗计时，改变当前设备的故障复位时机")) return;
     std::string cmd =
         "if [ -e /sys/class/ICU/version/FeedWatchdog ]; then echo -n 1 > /sys/class/ICU/version/FeedWatchdog; "
         "elif [ -e /sys/class/icu/version/FeedWatchdog ]; then echo -n 1 > /sys/class/icu/version/FeedWatchdog; "
@@ -2132,7 +2150,7 @@ QWidget* MainWindow::buildWebViewPanel() {
 }
 
 // ==========================================
-// Page 2: 常用命令 (HDC Presets Panel)
+// Page 2: 常用命令 (Device Commands Panel)
 // ==========================================
 QWidget* MainWindow::buildHdcPanel() {
     auto* panel = new QWidget();
@@ -2188,11 +2206,8 @@ QWidget* MainWindow::buildHdcPanel() {
 
     auto* btn_reboot = IconManager::button("重启设备", "Danger");
     connect(btn_reboot, &QPushButton::clicked, this, [this]{
-        int ret = QMessageBox::warning(this, "重启确认", "确定要重启目标设备吗？", QMessageBox::Yes | QMessageBox::No);
-        if (ret == QMessageBox::Yes) {
-            setHdcInput("reboot");
-            executeCustomHdc();
-        }
+        setHdcInput("reboot", false);
+        executeCustomHdc();
     });
 
     auto* btn_stop_wd = IconManager::button("禁用看门狗", "");
@@ -2231,42 +2246,31 @@ QWidget* MainWindow::buildHdcPanel() {
 
     auto* btn_install = IconManager::button("安装应用...", "");
     connect(btn_install, &QPushButton::clicked, this, [this]{
-        const bool android = isAndroidDevice(currentSerial());
+        const auto target = currentSerial();
+        const bool android = isAndroidDevice(target);
         QString path = QFileDialog::getOpenFileName(this, android ? "选择 APK 安装包" : "选择 HAP 安装包", QDir::homePath(),
             android ? "Android Package (*.apk)" : "OpenHarmony Package (*.hap)");
         if (!path.isEmpty()) {
+            if (!deviceOperationReady(target)) { showToast("设备已切换或断开，请重新选择安装包"); return; }
             setHdcInput(QString(android ? "install -r \"%1\"" : "app install -r \"%1\"").arg(path), false);
             executeCustomHdc();
         }
     });
 
     auto* btn_uninstall = IconManager::button("卸载应用...", "");
-    connect(btn_uninstall, &QPushButton::clicked, this, [this]{
-        bool ok = false;
-        QString bundle = QInputDialog::getText(this, "卸载应用", "请输入要卸载的 Bundle 名称:", QLineEdit::Normal, DEFAULT_PACKAGE_FILTER, &ok);
-        if (ok && !bundle.isEmpty()) {
-            setHdcInput(QString(isAndroidDevice(currentSerial()) ? "uninstall %1" : "app uninstall %1").arg(bundle), false);
-            executeCustomHdc();
-        }
-    });
+    connect(btn_uninstall, &QPushButton::clicked, this, &MainWindow::uninstallAppAction);
 
     auto* btn_clean = IconManager::button("清除缓存...", "");
     btn_clean->setObjectName("ClearAppData");
-    connect(btn_clean, &QPushButton::clicked, this, [this]{
-        bool ok = false;
-        QString bundle = QInputDialog::getText(this, "清除缓存", "请输入 Bundle 名称:", QLineEdit::Normal, DEFAULT_PACKAGE_FILTER, &ok);
-        if (ok && !bundle.isEmpty()) {
-            if (isAndroidDevice(currentSerial()) && QMessageBox::warning(this, "清除应用数据",
-                "这会删除该应用的本地数据和登录信息，是否继续？", QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
-            setHdcInput(QString(isAndroidDevice(currentSerial()) ? "pm clear %1" : "bm clean -c -b %1").arg(bundle));
-            executeCustomHdc();
-        }
-    });
+    btn_clean->setToolTip("指定一个完整包名，确认设备和应用后清除");
+    connect(btn_clean, &QPushButton::clicked, this, &MainWindow::clearAppCacheAction);
 
     auto* btn_send = IconManager::button("推送文件...", "");
     connect(btn_send, &QPushButton::clicked, this, [this]{
+        const auto target = currentSerial();
         QString path = QFileDialog::getOpenFileName(this, "选择推送的本地文件", QDir::homePath());
         if (!path.isEmpty()) {
+            if (!deviceOperationReady(target)) { showToast("设备已切换或断开，请重新选择文件"); return; }
             setHdcInput(QString(isAndroidDevice(currentSerial()) ? "push \"%1\" /data/local/tmp/" :
                 "file send \"%1\" /data/local/tmp/").arg(path), false);
             executeCustomHdc();
@@ -2345,9 +2349,10 @@ QWidget* MainWindow::buildHdcPanel() {
     // Row 2: Input + Run + Kill
     auto* input_row = new QHBoxLayout();
     input_row->setSpacing(8);
-    input_row->addWidget(IconManager::label("hdc", "Brand"));
+    m_hdc_tool_label = IconManager::label("工具", "Brand");
+    input_row->addWidget(m_hdc_tool_label);
 
-    m_hdc_target_prefix = IconManager::label("-t <未选>", "TagMuted");
+    m_hdc_target_prefix = IconManager::label("", "TagMuted");
     input_row->addWidget(m_hdc_target_prefix);
 
     m_hdc_mode_combo = new QComboBox();
@@ -2363,6 +2368,7 @@ QWidget* MainWindow::buildHdcPanel() {
     m_hdc_input->setObjectName("HdcCommandInput");
     m_hdc_input->setPlaceholderText("直接输入设备命令，如 ls -la /data、ifconfig");
     connect(m_hdc_input, &QLineEdit::returnPressed, this, &MainWindow::executeCustomHdc);
+    connect(m_hdc_mode_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::updateCommandControls);
     input_row->addWidget(m_hdc_input, 1);
 
     m_btn_run_hdc = IconManager::button("执行", "Primary");
@@ -2416,6 +2422,7 @@ QWidget* MainWindow::buildHdcPanel() {
     splitter->setSizes({330, 320});
     layout->addWidget(splitter, 1);
 
+    updateCommandControls();
     return panel;
 }
 
@@ -2518,6 +2525,9 @@ void MainWindow::autoConnectWebView() {
         }
         return;
     }
+
+    if (!isAndroidDevice(s) && !confirmDeviceOperation(s, "开启 WebView 调试", "启用网页调试并建立本机调试连接",
+        "将修改设备的网页调试开关，调试连接可以读取页面数据和执行脚本")) return;
 
     if (m_wv_net_status_label) {
         m_wv_net_status_label->setText("正在检测设备中的 WebView 实例…");
@@ -2664,8 +2674,6 @@ void MainWindow::onDevicesUpdated(const std::vector<Device>& devices) {
         m_previous_device_states.clear();
         renderEmptyInfo();
         m_state_badge->setText(m_connection_error.isEmpty() ? "待连接" : "连接失败");
-        m_hdc_target_badge->setText("目标: 无");
-        m_hdc_target_prefix->setText("");
         m_screen->clear();
         m_screen->setStatusMessage(m_connection_error.isEmpty()
             ? QStringLiteral("未连接设备，请点击右上角设备维护中心连接设备") : m_connection_error);
@@ -2684,8 +2692,6 @@ void MainWindow::onDevicesUpdated(const std::vector<Device>& devices) {
     if (m_device_combo->count() > 0) {
         std::string s = currentSerial();
         if (!s.empty()) {
-            m_hdc_target_badge->setText(QString("目标: %1").arg(QString::fromStdString(s)));
-            updatePlatformControls();
             const Device* matched = findMatchingDevice(m_cached_devices, s);
             bool is_conn = (matched && matched->state == DeviceState::Connected);
             m_device_combo->setToolTip(
@@ -2741,8 +2747,7 @@ void MainWindow::onDeviceSelected(int index) {
     if (index < 0) return;
     std::string s = currentSerial();
     if (s.empty()) {
-        m_hdc_target_badge->setText("目标: 无");
-        m_hdc_target_prefix->setText("");
+        updateCommandControls();
         clearHiLog();
         stopHiLogCollection();
         updateHiLogCollection();
@@ -2753,9 +2758,6 @@ void MainWindow::onDeviceSelected(int index) {
     updatePlatformControls();
     m_hilog_suspended_target.clear();
     m_connection_error.clear();
-
-    m_hdc_target_badge->setText(QString("目标: %1").arg(QString::fromStdString(s)));
-    updatePlatformControls();
 
     const Device* matched = findMatchingDevice(m_cached_devices, s);
     bool is_net = matched ? matched->is_network : (s.find(':') != std::string::npos || s.find('.') != std::string::npos);
@@ -2849,7 +2851,8 @@ void MainWindow::switchToSingleDevice(const std::string& endpoint) {
         m_hilog->stop();
         m_hilog.reset();
     }
-    m_hdc_target_badge->setText(QString("目标: %1 (连接中…)").arg(QString::fromStdString(target)));
+    m_hdc_target_badge->setText(QString("目标: %1 · %2 (连接中…)")
+        .arg(isAndroidDevice(target) ? "Android" : "鸿蒙", QString::fromStdString(deviceSerial(target))));
 
     // Execute in background worker thread
     std::shared_ptr<DeviceClient> hdc = isAndroidDevice(target) ? m_adb : m_hdc;
@@ -3469,6 +3472,7 @@ void MainWindow::toggleFullscreen() {
 void MainWindow::sendKey(const QString& key) {
     std::string s = currentSerial();
     if (s.empty()) return;
+    if (key == "power" && !confirmDeviceOperation(s, "电源 / 息屏", "发送电源按键", "将切换设备亮屏或息屏状态，可能影响现场使用")) return;
     int keyCode = 0;
     const bool android = isAndroidDevice(s);
     if (key == "back") keyCode = android ? 4 : 2;
@@ -4593,6 +4597,13 @@ void MainWindow::executeWebViewJs() {
         return;
     }
 
+    const auto target = currentSerial();
+    const auto generation = m_webview_scan_generation;
+    if (!confirmDeviceOperation(target, "执行页面脚本", js, "脚本可能修改页面数据、触发业务请求或中断页面运行")) return;
+    if (!m_webview->isConnected() || generation != m_webview_scan_generation) {
+        showToast("WebView 调试连接已变化，本次执行已取消"); return;
+    }
+
     m_wv_console_view->appendPlainText(QString("JS > %1").arg(js));
     m_wv_js_input->clear();
     m_webview->evaluateJs(js);
@@ -4701,6 +4712,95 @@ void MainWindow::setHdcInput(const QString& command, bool shellMode) {
     m_hdc_input->setText(command);
 }
 
+bool MainWindow::deviceOperationReady(const std::string& target) const {
+    const auto* device = findMatchingDevice(m_cached_devices, target);
+    return !target.empty() && currentSerial() == target && device && device->state == DeviceState::Connected &&
+        !(m_inspection_page && m_inspection_page->isRunning());
+}
+
+bool MainWindow::confirmDeviceOperation(const std::string& target, const QString& title,
+                                        const QString& details, const QString& impact) {
+    if (!deviceOperationReady(target)) { showToast("请先选择已连接的设备"); return false; }
+    QMessageBox confirmation(QMessageBox::Warning, title,
+        QString("设备：%1 · %2\n%3\n\n%4\n\n确认执行？")
+            .arg(isAndroidDevice(target) ? "Android" : "鸿蒙", QString::fromStdString(deviceSerial(target)), details, impact),
+        QMessageBox::Yes | QMessageBox::No, this);
+    confirmation.setObjectName("DeviceOperationConfirmation");
+    confirmation.setTextFormat(Qt::PlainText);
+    confirmation.setDefaultButton(QMessageBox::No);
+    confirmation.setEscapeButton(QMessageBox::No);
+    confirmation.button(QMessageBox::Yes)->setText("确认执行");
+    confirmation.button(QMessageBox::No)->setText("取消");
+    if (confirmation.exec() != QMessageBox::Yes) return false;
+    if (!deviceOperationReady(target)) { showToast("设备已切换或断开，本次操作已取消"); return false; }
+    return true;
+}
+
+std::optional<QString> MainWindow::selectAppPackage(const std::string& target, const QString& title) {
+    if (!deviceOperationReady(target)) { showToast("请先选择已连接的设备"); return std::nullopt; }
+    QStringList packages;
+    if (m_cached_info.serial == target) {
+        for (const auto& package : m_cached_info.all_packages) {
+            const QString name = QString::fromStdString(package);
+            if (DeviceCommandSafety::isExactPackage(name)) packages << name;
+        }
+    }
+    packages.removeDuplicates();
+    packages.sort(Qt::CaseInsensitive);
+    packages.prepend(QString{});
+
+    QInputDialog dialog(this);
+    dialog.setObjectName("ClearAppTargetDialog");
+    dialog.setWindowTitle(title);
+    dialog.setMinimumWidth(440);
+    dialog.setLabelText(QString("设备：%1\n选择或输入一个完整包名").arg(QString::fromStdString(deviceSerial(target))));
+    dialog.setComboBoxItems(packages);
+    dialog.setComboBoxEditable(true);
+    dialog.setTextValue({});
+    dialog.setOkButtonText("下一步");
+    dialog.setCancelButtonText("取消");
+    if (auto* combo = dialog.findChild<QComboBox*>()) {
+        combo->setInsertPolicy(QComboBox::NoInsert);
+        combo->setMinimumWidth(400);
+        IconManager::setupComboBoxPopup(combo, 400);
+        if (combo->lineEdit()) combo->lineEdit()->setPlaceholderText("选择或输入完整包名");
+    }
+    for (auto* label : dialog.findChildren<QLabel*>()) label->setTextFormat(Qt::PlainText);
+    auto updateOk = [&] {
+        if (auto* buttons = dialog.findChild<QDialogButtonBox*>())
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(DeviceCommandSafety::isExactPackage(dialog.textValue().trimmed()));
+    };
+    connect(&dialog, &QInputDialog::textValueChanged, &dialog, updateOk);
+    updateOk();
+    if (dialog.exec() != QDialog::Accepted) return std::nullopt;
+    const QString bundle = dialog.textValue().trimmed();
+    if (!DeviceCommandSafety::isExactPackage(bundle)) { showToast("请输入一个完整包名，不支持通配符或多个应用"); return std::nullopt; }
+    if (!deviceOperationReady(target)) { showToast("设备已切换或断开，请重新选择应用"); return std::nullopt; }
+    return bundle;
+}
+
+void MainWindow::clearAppCacheAction() {
+    const std::string target = currentSerial();
+    const bool android = isAndroidDevice(target);
+    const QString title = android ? "清除应用数据" : "清除缓存";
+    const auto bundle = selectAppPackage(target, title);
+    if (!bundle || !confirmDeviceOperation(target, title, "应用：" + *bundle,
+        android ? "将删除此应用的本地数据、配置和登录信息" : "将清除此应用的缓存")) return;
+    const auto command = QString(android ? "pm clear %1" : "bm clean -c -n %1").arg(*bundle);
+    setHdcInput(command);
+    runHdcCommand({"shell", command.toStdString()}, target);
+}
+
+void MainWindow::uninstallAppAction() {
+    const auto target = currentSerial();
+    const auto bundle = selectAppPackage(target, "卸载应用");
+    if (!bundle || !confirmDeviceOperation(target, "卸载应用", "应用：" + *bundle,
+        "将卸载此应用并删除本地数据，正在运行的业务会中断")) return;
+    const auto command = QString("uninstall %1").arg(*bundle);
+    setHdcInput(command, false);
+    runHdcCommand({"uninstall", bundle->toStdString()}, target);
+}
+
 void MainWindow::executeCustomHdc() {
     QString input = m_hdc_input->text().trimmed();
     const bool android = isAndroidDevice(currentSerial());
@@ -4708,7 +4808,21 @@ void MainWindow::executeCustomHdc() {
         HdcClient::commandArguments(input, m_hdc_mode_combo->currentData().toBool());
     if (args.empty()) return;
 
-    std::string s = currentSerial();
+    const std::string target = currentSerial();
+    if (!args.front().empty() && args.front().front() == '-') {
+        showToast("请通过顶部设备列表选择目标，命令中无需再指定设备"); return;
+    }
+    if (!DeviceCommandSafety::isReadOnly(args)) {
+        QStringList command;
+        for (const auto& arg : args) command << QString::fromStdString(arg);
+        if (!confirmDeviceOperation(target, "执行设备命令", command.join(' '), DeviceCommandSafety::impact(args))) return;
+    }
+    runHdcCommand(args, target);
+}
+
+void MainWindow::runHdcCommand(const std::vector<std::string>& args, const std::string& s) {
+    const bool android = isAndroidDevice(s);
+    const std::shared_ptr<DeviceClient> client = android ? m_adb : m_hdc;
     m_hdc_status_label->setText("执行中…");
     m_btn_run_hdc->setEnabled(false);
     m_btn_kill_hdc->setEnabled(true);
@@ -4718,7 +4832,7 @@ void MainWindow::executeCustomHdc() {
     appendHdcOutput(QString("\n$ %1 %2 %3").arg(android ? "adb" : "hdc",
         s.empty() ? QString{} : QString("%1 %2").arg(android ? "-s" : "-t", QString::fromStdString(deviceSerial(s))), displayed.join(' ')));
 
-    currentClient()->executeAsync(args, s, [this](const CommandResult& r){
+    client->executeAsync(args, s, [this](const CommandResult& r){
         m_btn_run_hdc->setEnabled(true);
         m_btn_kill_hdc->setEnabled(false);
         m_hdc_status_label->setText("就绪");

@@ -16,7 +16,11 @@ REQUIRED_BINARIES = (
     "Contents/Resources/hdc/hdc", "Contents/Resources/hdc/libusb_shared.dylib",
     "Contents/Resources/adb/macos/adb",
 )
-REQUIRED = REQUIRED_BINARIES + ("Contents/Resources/licenses/miniz-LICENSE.txt",)
+REQUIRED = REQUIRED_BINARIES + (
+    "Contents/Resources/licenses/miniz-LICENSE.txt",
+    "Contents/Resources/capture/harmonycast_capture_drm_arm64",
+    "Contents/Resources/capture/harmonycast_capture_drm_armv7",
+)
 
 
 def macho(path):

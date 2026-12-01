@@ -366,9 +366,14 @@ static void testApi10NativeLaunch(const char* mode, const char* binary, bool leg
     bool frame = false;
     QObject::connect(&session, &StreamSession::frameReady, &session, [&](const DecodedFrame&) { frame = true; });
     session.start();
-    waitUntil([&] { return commandLog().contains(legacy ? "nohup /data/local/tmp/harmonycast_capture_api10" : "nohup"); });
+    const bool drm = QString::fromUtf8(binary).contains("_drm_");
+    waitUntil([&] { return commandLog().contains(drm ? "nohup /data/local/tmp/harmonycast_capture_drm" :
+        legacy ? "nohup /data/local/tmp/harmonycast_capture_api10" : "nohup"); });
     const auto calls = commandLog();
     check(calls.contains(binary) && (!legacy || calls.contains(" -w 720 -h 1280")), "API 10 did not select a compatible service with display geometry");
+    if (drm) check(calls.contains(QString(" -r %1").arg(QString::fromUtf8(mode).endsWith("-table") ? 1 : 0).toUtf8()),
+                   "DRM capture lost the logical display rotation");
+    if (drm) check(calls.contains("grep -q 'capture ready:'"), "DRM capture connects before read-only preflight completes");
     auto* socket = session.findChild<QTcpSocket*>();
     socket->abort(); socket->connectToHost(QHostAddress::LocalHost, server.serverPort());
     waitUntil([&] { return frame; });
@@ -424,7 +429,7 @@ static int fakeHdc(int argc, char** argv) {
     } else if (args.contains("uname")) std::cout << (mode == "api10-riscv64" ? "riscv64\n" : mode == "api10-armv7" ? "armv7l\n" : "aarch64\n");
     else if (args.join(' ').contains("const.ohos.apiversion")) std::cout << (mode == "api-unknown-legacy" ? "unknown\n" : mode == "api11-arm64" ? "11\n" : mode.startsWith("api10-") ? "10\n" : "12\n");
     else if (args.join(' ').contains("DisplayManagerService")) {
-        if (mode.startsWith("api10-display-table")) {
+        if (mode.startsWith("api10-display-table") || mode == "api10-drm-table") {
             if (args.last().contains("\"-d -a\";")) {
                 std::cout << "DisplayId ScreenId RefreshRate VPR Rotation Orientation DisplayOrientation FreezeFlag [ x y w h ]\n"
                              "0 0 59 1.343751 2 1 1 [ 0 0 " << (mode.endsWith("-zero") ? "0" : "720") << " 1280 ]\n";
@@ -456,7 +461,9 @@ static int fakeHdc(int argc, char** argv) {
         if (mode.startsWith("snapshot-")) std::cout << "snapshot success\n";
         else { std::cerr << "snapshot unavailable\n"; return 1; }
     } else if (args.contains("shell") && args.last().contains("nohup")) {
-        if (mode.startsWith("snapshot-") || (mode == "api-unknown-legacy" && !args.last().contains("harmonycast_capture_api10"))) {
+        if (args.last().contains("harmonycast_capture_drm") && !mode.startsWith("api10-drm")) {
+            std::cout << "__HC_CAPTURE_FAILED__\nDRM capture unavailable\n";
+        } else if (mode.startsWith("snapshot-") || (mode == "api-unknown-legacy" && !args.last().contains("harmonycast_capture_api10"))) {
             std::cout << "__HC_CAPTURE_FAILED__\nError loading shared library libnative_display_manager.so: No such file or directory\n"
                          "Error relocating harmonycast_capture: OH_AVScreenCapture_SetDataCallback: symbol not found\n";
         } else std::cout << "__HC_CAPTURE_READY__\n";
@@ -521,6 +528,8 @@ int main(int argc, char** argv) {
         testSlowFileOnlyDevice();
         testApi10NativeLaunch("api10-arm64", "harmonycast_capture_api10_arm64");
         testApi10NativeLaunch("api10-armv7", "harmonycast_capture_api10_armv7");
+        testApi10NativeLaunch("api10-drm", "harmonycast_capture_drm_arm64");
+        testApi10NativeLaunch("api10-drm-table", "harmonycast_capture_drm_arm64");
         testApi10NativeLaunch("api11-arm64", "harmonycast_capture_api10_arm64");
         testApi10NativeLaunch("api-unknown-legacy", "harmonycast_capture_api10_arm64");
         testApi10NativeLaunch("api10-riscv64", "harmonycast_capture_riscv64", false);

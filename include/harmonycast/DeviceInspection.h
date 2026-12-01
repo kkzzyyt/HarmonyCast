@@ -75,6 +75,7 @@ public:
     static constexpr int MaxTargets = 10000;
     static constexpr int MaxImportBytes = 1024 * 1024;
     static InspectionImport parseTargets(const QString& text, DevicePlatform platform = DevicePlatform::OpenHarmony);
+    static std::optional<QString> readTargetFile(const QString& path, QString* error = nullptr);
     static QString collectionScript(DevicePlatform platform = DevicePlatform::OpenHarmony);
     static InspectionResult parseSnapshot(const InspectionTarget& target, const QString& output);
     static QString statusText(InspectionStatus status);

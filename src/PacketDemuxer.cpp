@@ -1,4 +1,5 @@
 #include "harmonycast/PacketDemuxer.h"
+#include "miniz.h"
 #include <cstring>
 #include <algorithm>
 
@@ -48,7 +49,7 @@ void PacketDemuxer::processBuffer() {
         auto partial = [&](const char* magic, size_t length) {
             return bytes.size() < length && std::memcmp(bytes.data(), magic, bytes.size()) == 0;
         };
-        if (partial("SCREEN_INFO:", 12) || partial("HCR1", 4) || partial("HCR2", 4)) break;
+        if (partial("SCREEN_INFO:", 12) || partial("HCR1", 4) || partial("HCR2", 4) || partial("HCR3", 4)) break;
         if (bytes.size() < 5) break;
         // 1. Check for SCREEN_INFO handshake (terminated with \n)
         if (bytes.size() >= 12 && std::memcmp(bytes.data(), "SCREEN_INFO:", 12) == 0) {
@@ -66,11 +67,12 @@ void PacketDemuxer::processBuffer() {
             continue;
         }
 
-        // 2. Check for Native Raw Frame (HCR1 or HCR2)
+        // HCR3 carries lossless zlib-compressed RGBA in the HCR2 header layout.
         if (bytes.size() >= 4 && bytes[0] == 'H' && bytes[1] == 'C' && bytes[2] == 'R' &&
-            (bytes[3] == '1' || bytes[3] == '2')) {
-            bool is_hcr2 = (bytes[3] == '2');
-            size_t header_size = is_hcr2 ? 32 : 28;
+            (bytes[3] == '1' || bytes[3] == '2' || bytes[3] == '3')) {
+            const bool compressed = bytes[3] == '3';
+            const bool hasSourceGeometry = bytes[3] != '1';
+            const size_t header_size = hasSourceGeometry ? 32 : 28;
             if (bytes.size() < header_size) {
                 break; // wait for full header
             }
@@ -80,10 +82,11 @@ void PacketDemuxer::processBuffer() {
             uint32_t stride = readBigEndian32(bytes.data() + 12);
             uint32_t length = readBigEndian32(bytes.data() + 16);
 
-            // Validation
+            const uint64_t rawLength = uint64_t(stride) * height;
             if (width < 1 || width > 4096 || height < 1 || height > 4096 ||
                 stride < width * 4 || stride > width * 4 + 4096 ||
-                length != stride * height || length > 32 * 1024 * 1024) {
+                rawLength > 32 * 1024 * 1024 ||
+                (compressed ? length < 6 || length >= rawLength || stride != width * 4 : length != rawLength)) {
                 // Invalid frame header, drop 1 byte to re-sync
                 ++m_read_offset;
                 continue;
@@ -94,6 +97,17 @@ void PacketDemuxer::processBuffer() {
                 break; // wait for full frame payload
             }
 
+            const auto* payload = bytes.data() + header_size;
+            QImage decoded;
+            if (compressed) {
+                decoded = QImage(int(width), int(height), QImage::Format_RGBA8888);
+                if (decoded.isNull() ||
+                    tinfl_decompress_mem_to_mem(decoded.bits(), size_t(rawLength), payload, length,
+                                                TINFL_FLAG_PARSE_ZLIB_HEADER) != rawLength) {
+                    m_read_offset += total_size;
+                    continue;
+                }
+            }
             if (!m_header_parsed) {
                 m_header_parsed = true;
                 m_width = static_cast<int>(width);
@@ -111,11 +125,11 @@ void PacketDemuxer::processBuffer() {
                 frame.stride = static_cast<int>(stride);
                 frame.format = 12; // AV_PIX_FMT_RGBA
                 frame.is_keyframe = true;
-                QImage wrapped(bytes.data() + header_size, int(width), int(height), int(stride), QImage::Format_RGBA8888);
-                frame.image = wrapped.copy();
-                frame.source_width = is_hcr2 ? int(readBigEndian32(bytes.data() + 20)) : int(width);
-                frame.source_height = is_hcr2 ? int(readBigEndian32(bytes.data() + 24)) : int(height);
-                if (is_hcr2 && (readBigEndian32(bytes.data() + 28) & 1)) std::swap(frame.source_width, frame.source_height);
+                if (compressed) frame.image = std::move(decoded);
+                else frame.image = QImage(payload, int(width), int(height), int(stride), QImage::Format_RGBA8888).copy();
+                frame.source_width = hasSourceGeometry ? int(readBigEndian32(bytes.data() + 20)) : int(width);
+                frame.source_height = hasSourceGeometry ? int(readBigEndian32(bytes.data() + 24)) : int(height);
+                if (hasSourceGeometry && (readBigEndian32(bytes.data() + 28) & 1)) std::swap(frame.source_width, frame.source_height);
                 if (frame.source_width <= 0 || frame.source_width > 8192) frame.source_width = int(width);
                 if (frame.source_height <= 0 || frame.source_height > 8192) frame.source_height = int(height);
                 m_raw_frame_cb(frame);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(HarmonyCast VERSION 2.7.3 LANGUAGES CXX)
+project(HarmonyCast VERSION 2.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -89,6 +89,7 @@ set(CORE_HEADERS
     include/harmonycast/HdcClient.h
     include/harmonycast/DeviceManager.h
     include/harmonycast/DeviceCatalog.h
+    include/harmonycast/DeviceCommandSafety.h
     include/harmonycast/DeviceSelector.h
     include/harmonycast/DeviceInspection.h
     include/harmonycast/InspectionInventory.h
@@ -124,6 +125,7 @@ set(CORE_SOURCES
     src/HdcClient.cpp
     src/DeviceManager.cpp
     src/DeviceCatalog.cpp
+    src/DeviceCommandSafety.cpp
     src/DeviceSelector.cpp
     src/DeviceInspection.cpp
     src/InspectionInventory.cpp
@@ -362,6 +364,8 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(MacOSBundleTests PROPERTIES TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME Api10CaptureTests COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_capture_api10.py)
     set_tests_properties(Api10CaptureTests PROPERTIES TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME DrmCaptureTests COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_capture_drm.py)
+    set_tests_properties(DrmCaptureTests PROPERTIES TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
 set_tests_properties(CoreTests UpdateAssetTests PerformanceRegressionTests ConnectionRegressionTests InspectionTests ScrollingRegressionTests StreamRecoveryTests HiLogControlTests DevicePickerTests HdcCommandTests PROPERTIES TIMEOUT 60)

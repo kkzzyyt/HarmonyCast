@@ -20,6 +20,8 @@ REQUIRED_FILES = (
     "resources/hdc/hdc.exe", "resources/hdc/libusb_shared.dll",
     "resources/capture/harmonycast_capture_api10_arm64",
     "resources/capture/harmonycast_capture_api10_armv7",
+    "resources/capture/harmonycast_capture_drm_arm64",
+    "resources/capture/harmonycast_capture_drm_armv7",
 )
 WINDOWS10_IMPORTS = {
     "GetDpiForWindow", "GetDpiForSystem", "GetSystemDpiForProcess",

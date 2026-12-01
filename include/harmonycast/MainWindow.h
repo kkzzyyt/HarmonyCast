@@ -130,6 +130,8 @@ private slots:
     // HDC Presets Panel
     void onHdcPresetSelected(int index);
     void executeCustomHdc();
+    void clearAppCacheAction();
+    void uninstallAppAction();
     void interruptHdcCommand();
     void clearHdcTerminal();
     void copyHdcOutput();
@@ -182,9 +184,14 @@ private:
     [[nodiscard]] std::string currentSerial() const;
     [[nodiscard]] std::shared_ptr<DeviceClient> currentClient() const;
     void updatePlatformControls();
+    void updateCommandControls();
     void updateHiLogCollection();
     void stopHiLogCollection();
     void setHdcInput(const QString& command, bool shellMode = true);
+    [[nodiscard]] bool deviceOperationReady(const std::string& target) const;
+    bool confirmDeviceOperation(const std::string& target, const QString& title, const QString& details, const QString& impact);
+    std::optional<QString> selectAppPackage(const std::string& target, const QString& title);
+    void runHdcCommand(const std::vector<std::string>& arguments, const std::string& target);
 
     // Services
     std::shared_ptr<DeviceClient> m_hdc;
@@ -332,7 +339,8 @@ private:
     bool m_response_is_json{false};
     QString m_raw_response_body;
 
-    // Page 2: HDC Command Presets
+    // Page 2: Device Command Presets
+    QLabel* m_hdc_tool_label{nullptr};
     QLabel* m_hdc_target_badge{nullptr};
     QLabel* m_hdc_desc_label{nullptr};
     QComboBox* m_hdc_preset_combo{nullptr};

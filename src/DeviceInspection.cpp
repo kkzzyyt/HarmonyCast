@@ -70,6 +70,30 @@ QByteArray csvLine(const QStringList& values) {
 
 } // namespace
 
+std::optional<QString> InspectionReport::readTargetFile(const QString& path, QString* error) {
+    if (error) error->clear();
+    auto fail = [&](const QString& reason) -> std::optional<QString> { if (error) *error = reason; return std::nullopt; };
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return fail(file.errorString());
+    const auto bytes = file.read(MaxImportBytes + 1);
+    if (file.error() != QFile::NoError) return fail(file.errorString());
+    if (bytes.size() > MaxImportBytes) return fail("IP 列表文件不能超过 1 MiB");
+    QString text;
+    if (bytes.startsWith(QByteArray::fromHex("fffe")) || bytes.startsWith(QByteArray::fromHex("feff"))) {
+        if (bytes.size() % 2 != 0) return fail("UTF-16 文件内容不完整");
+        const bool littleEndian = static_cast<unsigned char>(bytes[0]) == 0xff;
+        for (int i = 2; i < bytes.size(); i += 2) {
+            const auto a = static_cast<unsigned char>(bytes[i]);
+            const auto b = static_cast<unsigned char>(bytes[i + 1]);
+            text += QChar(static_cast<ushort>(littleEndian ? (a | b << 8) : (a << 8 | b)));
+        }
+    } else {
+        text = QString::fromUtf8(bytes);
+        if (text.startsWith(QChar(0xfeff))) text.remove(0, 1);
+    }
+    return text;
+}
+
 InspectionImport InspectionReport::parseTargets(const QString& text, DevicePlatform platform) {
     InspectionImport result;
     QSet<QString> seen;

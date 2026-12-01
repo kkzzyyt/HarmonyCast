@@ -18,6 +18,7 @@ struct DeviceListEntry {
     Device device;
     QString name;
     bool saved{false};
+    bool operator==(const DeviceListEntry&) const = default;
 
     [[nodiscard]] QString stateText() const;
     [[nodiscard]] QString label() const;

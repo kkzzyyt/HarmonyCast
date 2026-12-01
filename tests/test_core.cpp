@@ -104,6 +104,30 @@ void test_packet_demuxer() {
     assert(raw_frame.image.constBits()[0] == 1);
     assert(raw_frame.image.constBits()[15] == 16);
 
+    demuxer.reset();
+    raw_frame = {};
+    const QByteArray pixels(16 * 16 * 4, char(0x7a));
+    const QByteArray zipped = qCompress(pixels, 1).mid(4);
+    auto compressed = hcr2_buf;
+    compressed.resize(32);
+    compressed[3] = '3';
+    compressed[7] = compressed[11] = 16; // Frame dimensions
+    compressed[15] = 64; // Stride
+    assert(zipped.size() < 256);
+    compressed[19] = uint8_t(zipped.size());
+    compressed[23] = 32;
+    compressed[27] = 64;
+    compressed.insert(compressed.end(), zipped.begin(), zipped.end());
+    auto damaged = compressed;
+    damaged.back() ^= 0xff;
+    demuxer.feed(damaged);
+    assert(raw_frame.image.isNull() && !demuxer.hasHeader());
+    demuxer.feed(std::span(compressed.data(), 15));
+    assert(raw_frame.image.isNull());
+    demuxer.feed(std::span(compressed.data() + 15, compressed.size() - 15));
+    assert(raw_frame.source_width == 32 && raw_frame.source_height == 64 && raw_frame.image.sizeInBytes() == pixels.size());
+    assert(std::memcmp(raw_frame.image.constBits(), pixels.constData(), size_t(pixels.size())) == 0);
+
     std::cout << "[PASS] test_packet_demuxer passed!" << std::endl;
 }
 

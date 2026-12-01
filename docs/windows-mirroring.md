@@ -2,7 +2,13 @@
 
 ## API 10 / 11 设备（2.4.2）
 
-客户端先读取 `const.ohos.apiversion` 和 CPU 架构。API 10/11 的 ARM64 与 ARMv7 设备会自动使用独立的 API 10 连续采屏服务。该服务使用 `OH_AVScreenCapture_SetCallback`、`AcquireVideoBuffer` 和 `ReleaseVideoBuffer`，不需要 API 12 的 `libnative_display_manager.so`、`SetDataCallback` 或 `StartScreenCaptureWithSurface`。
+OpenHarmony 4.0 / API 10 的部分板卡无法创建有效虚拟屏幕，且 `snapshot_display` / `uitest screenCap` 也可能因图像缓冲错误取不到画面。此类设备先尝试只读 DRM 显示缓冲采集：通过已有 HDC 权限读取 `/dev/dri/card0`，支持单个活动平面、线性 RGBA/BGRA 缓冲及固定屏幕方向；保留源坐标用于触控。该通路只监听设备本机回环地址，不申请 DRM master、不设置显示模式、不修改设备权限，也不使用音频接口。不具备读取权限、多平面或压缩缓冲设备会继续使用原有采屏及截图通路，不会将局部平面误当成完整屏幕。
+
+DRM 采屏程序在完成图像读取预检后才报告就绪，客户端等待就绪回执再连接。设备端对每帧独立进行无损压缩，只有压缩结果更小时才发送压缩帧。实际速度取决于画面内容、设备性能及网络吞吐。
+
+可通过 `bash scripts/build_drm_capture.sh` 重建 ARM64 / ARMv7 二进制。`DrmCaptureTests` 覆盖像素、行跨度、方向、缩放、无损压缩、资源释放及不支持设备的退出行为。
+
+客户端先读取 `const.ohos.apiversion` 和 CPU 架构。不具备 DRM 采集条件的 API 10 设备，以及 API 11 的 ARM64 / ARMv7 设备，会使用原有的独立 API 10 连续采屏服务。该服务使用 `OH_AVScreenCapture_SetCallback`、`AcquireVideoBuffer` 和 `ReleaseVideoBuffer`，不需要 API 12 的 `libnative_display_manager.so`、`SetDataCallback` 或 `StartScreenCaptureWithSurface`。
 
 屏幕尺寸通过已有的 `hidumper -s DisplayManagerService -a -a` 获取，避免在设备进程中强制加载新版显示接口。无法读取有效尺寸、服务启动失败或没有采屏权限时会继续尝试截图，并记录原因。API 无法识别或新采屏程序无法启动时，也会尝试 API 10 服务。
 

@@ -1,4 +1,4 @@
-# HarmonyCast 2.7.3 · 鸿蒙投屏工作台
+# HarmonyCast 2.8.0 · 鸿蒙投屏工作台
 
 <p align="center">
   <img src="resources/app-icon.svg" width="96" height="96" alt="HarmonyCast Logo"/>
@@ -50,6 +50,9 @@ HarmonyCast 是专为 OpenHarmony / 鸿蒙设备（平板、手机、智慧屏�
 - **Multiple Layout Modes / 多形态布局**: One-click switching between **Horizontal Split**, **Vertical Split**, **Mirror Only**, and **Logs Only**.
   支持一键无缝切换 **左右分屏**、**上下分屏**、**仅投屏**、**仅日志** 四种工作流。
 - 顶部设备选择使用固定高度的可搜索列表，可按 IP、端口、名称或状态匹配；设备中心使用相同数据和搜索规则，添加或删除保存记录会同步刷新。
+- 设备中心支持批量粘贴 / 读取 TXT 添加 IP、备注编辑、仅保存，以及多选复制地址、删除保存记录。相同平台、IP 和端口自动合并，自动刷新会保留选中项。
+- 常用命令栏自动适配平台：安卓显示 `adb -s`，鸿蒙显示 `hdc -t`；设备地址、常用模板和输入提示同步切换。
+- 重启、看门狗、应用启动/停止/安装/卸载/清理、文件推送、挂载读写和开启网页调试等设备变更操作，执行前展示目标设备及影响并二次确认，默认取消。手动命令仅对明确的查询免确认；清理和卸载要求单个完整包名，不使用通配符默认值。
 - **Touch and Display Toolbar / 流式触控栏**: Dynamic bitrate selection (1.5M / 4M / 8M), 0°/90°/180°/270° orientation rotation, HD screenshot capture, Home/Back navigation, and F11 full-screen presentation.
   支持画质码率动态切换、多角度画面旋转、原画级高清截图、系统导航键与 F11 全屏演示。
 - **Visual Ripple Feedback / 触控交互反馈**: Built-in phone bezel rendering, glowing touch points, and gesture drag trails.

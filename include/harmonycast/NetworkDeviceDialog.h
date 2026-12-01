@@ -33,10 +33,13 @@ public:
 
     // Static persistence helpers
     static QString savedDevicesFilePath();
-    static std::vector<SavedNetworkDevice> loadSavedDevices();
-    static void saveDevice(const std::string& ip, const std::string& name = "", int port = 0,
-                           DevicePlatform platform = DevicePlatform::OpenHarmony);
-    static void deleteSavedDevice(const std::string& ip);
+    static std::vector<SavedNetworkDevice> loadSavedDevices(QString* error = nullptr);
+    static bool saveDevice(const std::string& ip, const std::string& name = "", int port = 0,
+                           DevicePlatform platform = DevicePlatform::OpenHarmony, QString* error = nullptr);
+    static bool saveDevices(const std::vector<SavedNetworkDevice>& devices, QString* error = nullptr);
+    static bool deleteSavedDevice(const std::string& ip, QString* error = nullptr);
+    static bool deleteSavedDevices(const std::vector<std::string>& endpoints, QString* error = nullptr);
+    static bool renameSavedDevice(const std::string& endpoint, const std::string& name, QString* error = nullptr);
 
     // Callbacks
     void setOnConnect(std::function<void(const std::string&)> cb) { m_on_connect = std::move(cb); }
@@ -53,6 +56,7 @@ signals:
 private slots:
     void onTableDoubleClicked(int row, int column);
     void onConnectAndSave();
+    void onSaveOnly();
     void onDisconnectInput();
     void filterDevices(const QString& query);
 
@@ -63,6 +67,13 @@ private:
     void connectTarget(const std::string& endpoint);
     void disconnectTarget(const std::string& endpoint);
     void deleteTarget(const std::string& endpoint);
+    void deleteTargets(const std::vector<std::string>& endpoints);
+    void renameSelected();
+    void addMany();
+    void updateSelectionActions();
+    std::vector<int> selectedRows() const;
+    bool saveInput();
+    void showFeedback(const QString& message, bool error = false);
 
     std::shared_ptr<DeviceClient> m_hdc;
     std::shared_ptr<AdbClient> m_adb;
@@ -77,6 +88,11 @@ private:
     QLineEdit* m_search{nullptr};
     QLineEdit* m_ip_input{nullptr};
     QLineEdit* m_port_input{nullptr};
+    QLineEdit* m_name_input{nullptr};
+    QPushButton* m_copy_button{nullptr};
+    QPushButton* m_rename_button{nullptr};
+    QPushButton* m_delete_button{nullptr};
+    QLabel* m_selection_label{nullptr};
     QPushButton* m_btn_disconnect_input{nullptr};
     QPushButton* m_btn_connect{nullptr};
     QLabel* m_error_label{nullptr};

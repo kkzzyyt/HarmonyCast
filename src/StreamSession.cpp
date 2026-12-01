@@ -50,6 +50,18 @@ QSize displaySize(const std::string& output) {
     return w > 0 && h > 0 && w <= 8192 && h <= 8192 ? QSize(w, h) : QSize{};
 }
 
+int displayRotation(const std::string& output) {
+    const QString text = QString::fromStdString(output);
+    const auto named = QRegularExpression(R"(\brotation\s*[:=]\s*([0-3])\b)", QRegularExpression::CaseInsensitiveOption).match(text);
+    if (named.hasMatch()) return named.captured(1).toInt();
+    if (text.contains("DisplayId") && text.contains("ScreenId")) {
+        // API 10 can concatenate VPR and Rotation (for example 1.34375 + 1).
+        const auto row = QRegularExpression(R"(([0-3])\s+\d+\s+\d+\s+[01]\s+\[\s*-?\d+\s+-?\d+\s+\d+\s+\d+\s*\])").match(text);
+        if (row.hasMatch()) return row.captured(1).toInt();
+    }
+    return 0;
+}
+
 } // namespace
 
 StreamSession::StreamSession(std::shared_ptr<DeviceClient> hdc,
@@ -142,8 +154,8 @@ bool StreamSession::launchServerAsync(const std::shared_ptr<DeviceClient>& hdc,
     const bool legacy_only = arch == "armv7" || (arch != "riscv64" && api_valid && api >= 10 && api < 12);
     HC_LOG_INFO(QString("Capture device architecture=%1, API=%2").arg(QString::fromStdString(arch)).arg(api_valid ? api : 0));
 
-    auto launch = [&](bool legacy) {
-        const auto bin_name = QString("harmonycast_capture_%1%2").arg(legacy ? "api10_" : "", QString::fromStdString(arch));
+    auto launch = [&](bool legacy, bool drm = false) {
+        const auto bin_name = QString("harmonycast_capture_%1%2").arg(drm ? "drm_" : legacy ? "api10_" : "", QString::fromStdString(arch));
         const QStringList candidates = {
             QCoreApplication::applicationDirPath() + "/../Resources/capture/" + bin_name,
             QCoreApplication::applicationDirPath() + "/resources/capture/" + bin_name,
@@ -173,8 +185,10 @@ bool StreamSession::launchServerAsync(const std::shared_ptr<DeviceClient>& hdc,
                 return false;
             }
             geometry = QString(" -w %1 -h %2").arg(size.width()).arg(size.height());
+            if (drm) geometry += QString(" -r %1").arg(displayRotation(display.out));
         }
-        const std::string remote_bin = legacy ? "/data/local/tmp/harmonycast_capture_api10" : "/data/local/tmp/harmonycast_capture";
+        const std::string remote_bin = drm ? "/data/local/tmp/harmonycast_capture_drm" :
+            legacy ? "/data/local/tmp/harmonycast_capture_api10" : "/data/local/tmp/harmonycast_capture";
         QFile binary(local_bin);
         if (!binary.open(QIODevice::ReadOnly)) { error = "无法读取采屏程序：" + binary.errorString(); return false; }
         QCryptographicHash digest(QCryptographicHash::Sha256);
@@ -191,14 +205,17 @@ bool StreamSession::launchServerAsync(const std::shared_ptr<DeviceClient>& hdc,
         const auto chmod = hdc->run({"shell", "chmod", "755", remote_bin}, serial, 3000);
         if (cancelled->load()) return false;
         if (commandFailed(chmod)) { error = "采屏程序无法设置执行权限：" + commandDetail(chmod); return false; }
-        hdc->run({"shell", "killall -9 harmonycast_capture harmonycast_capture_api10 2>/dev/null"}, serial, 1500);
+        hdc->run({"shell", "killall -9 harmonycast_capture harmonycast_capture_api10 harmonycast_capture_drm 2>/dev/null"}, serial, 1500);
         if (cancelled->load()) return false;
         const auto cmd = QString("nohup %1 -p %2 -f %3 -b %4%5%6 >/data/local/tmp/harmonycast_capture_start.log 2>&1 & "
-                                 "pid=$!; sleep 1; if kill -0 \"$pid\" 2>/dev/null; then echo __HC_CAPTURE_READY__; "
-                                 "else echo __HC_CAPTURE_FAILED__; cat /data/local/tmp/harmonycast_capture_start.log; fi")
+                                 "pid=$!; for attempt in 1 2 3 4 5 6 7 8; do "
+                                 "if grep -q 'capture ready:' /data/local/tmp/harmonycast_capture_start.log; then "
+                                 "echo __HC_CAPTURE_READY__; exit 0; fi; "
+                                 "if ! kill -0 \"$pid\" 2>/dev/null; then break; fi; sleep 1; done; "
+                                 "echo __HC_CAPTURE_FAILED__; cat /data/local/tmp/harmonycast_capture_start.log;")
             .arg(QString::fromStdString(remote_bin)).arg(remote_port).arg(fps).arg(bitrate)
             .arg(max_size > 0 ? QString(" -m %1").arg(max_size) : "").arg(geometry).toStdString();
-        const auto result = hdc->run({"shell", cmd}, serial, 3000);
+        const auto result = hdc->run({"shell", cmd}, serial, 10000);
         if (cancelled->load()) return false;
         const auto lines = QString::fromStdString(result.out).replace('\r', "").split('\n');
         if (commandFailed(result) || !lines.contains("__HC_CAPTURE_READY__")) {
@@ -208,7 +225,12 @@ bool StreamSession::launchServerAsync(const std::shared_ptr<DeviceClient>& hdc,
         HC_LOG_INFO("Native capture service selected: " + bin_name);
         return true;
     };
-    if (legacy_only) return launch(true);
+    if (legacy_only) {
+        // The DRM helper validates read access, layout and buffers before it
+        // listens. Unsupported boards retain the AVScreenCapture/snapshot path.
+        if (api_valid && api == 10 && launch(true, true)) return true;
+        return launch(true);
+    }
     if (launch(false)) return true;
     if (cancelled->load() || arch == "riscv64") return false;
     const auto modern_error = error;
@@ -367,7 +389,7 @@ void StreamSession::cleanup() {
         if (local_port > 0) {
             hdc->removeForward(serial, local_port, remote_port);
         }
-        hdc->run({"shell", "killall -9 harmonycast_capture harmonycast_capture_api10 2>/dev/null"}, serial, 1000);
+        hdc->run({"shell", "killall -9 harmonycast_capture harmonycast_capture_api10 harmonycast_capture_drm 2>/dev/null"}, serial, 1000);
     }).detach();
 }
 

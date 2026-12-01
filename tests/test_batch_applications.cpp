@@ -199,8 +199,15 @@ static void testPage(const QString& folder) {
     check(page.setInstallationFiles({path}), "UI cannot select install files");
     check(start->isEnabled() && table->rowCount() == 2 && table->columnCount() == 5, "install preview not synchronized");
     resetCommands();
-    QTimer::singleShot(0, [] { if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) dialog->button(QMessageBox::No)->click(); });
-    start->click(); check(!page.isRunning() && commands().isEmpty(), "declined installation still ran");
+    bool identifiesTargets = false;
+    QTimer::singleShot(0, [&] {
+        if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            identifiesTargets = dialog->text().contains("192.0.2.21:8710") && dialog->text().contains("192.0.2.22:8710") &&
+                dialog->text().contains(path) && dialog->defaultButton() == dialog->button(QMessageBox::No);
+            dialog->button(QMessageBox::No)->click();
+        }
+    });
+    start->click(); check(identifiesTargets && !page.isRunning() && commands().isEmpty(), "installation confirmation omits targets or runs after cancellation");
     bool live = false;
     auto* runner = page.findChild<InspectionRunner*>();
     QObject::connect(runner, &InspectionRunner::targetChanged, &page, [&](int index) {

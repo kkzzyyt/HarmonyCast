@@ -6,16 +6,20 @@
 
 #include <QApplication>
 #include <QAbstractButton>
+#include <QClipboard>
+#include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFrame>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QListView>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QStandardPaths>
@@ -130,6 +134,43 @@ static void testMergeAndPersistence() {
     seedDevices();
 }
 
+static void testBulkPersistence() {
+    seedDevices();
+    const auto previous = readFile(NetworkDeviceDialog::savedDevicesFilePath());
+    SavedNetworkDevice valid; valid.ip = "198.51.100.4";
+    auto invalid = valid; invalid.ip = "invalid";
+    QString error;
+    check(!NetworkDeviceDialog::saveDevices({valid, invalid}, &error) && !error.isEmpty() &&
+          readFile(NetworkDeviceDialog::savedDevicesFilePath()) == previous,
+          "invalid bulk save partially overwrites storage");
+    check(!NetworkDeviceDialog::saveDevice("192.0.2.1:70000", {}, 0, DevicePlatform::OpenHarmony, &error),
+          "out-of-range port was accepted");
+    check(NetworkDeviceDialog::saveDevice("android:192.0.2.55:9000", "Android remark"), "Android save failed");
+    check(NetworkDeviceDialog::renameSavedDevice("192.0.2.55:9000", ""), "remark clear failed");
+    auto saved = NetworkDeviceDialog::loadSavedDevices();
+    check(std::any_of(saved.begin(), saved.end(), [](const auto& device) {
+        return device.platform == DevicePlatform::Android && device.name == "Android remark";
+    }) && std::any_of(saved.begin(), saved.end(), [](const auto& device) {
+        return device.platform == DevicePlatform::OpenHarmony && device.port == 9000 && device.name.empty();
+    }), "remark editing affects the other platform or preserves the cleared alias");
+    check(NetworkDeviceDialog::deleteSavedDevices({"android:192.0.2.55:9000"}), "bulk deletion failed");
+    saved = NetworkDeviceDialog::loadSavedDevices();
+    check(saved.size() == 3 && std::none_of(saved.begin(), saved.end(), [](const auto& device) {
+        return device.platform == DevicePlatform::Android;
+    }), "bulk deletion crosses platforms at the same endpoint");
+    {
+        QFile file(NetworkDeviceDialog::savedDevicesFilePath());
+        check(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "corrupt storage fixture unavailable");
+        file.write("{broken JSON");
+    }
+    check(!NetworkDeviceDialog::saveDevices({valid}, &error) && !error.isEmpty() &&
+          !NetworkDeviceDialog::renameSavedDevice("192.0.2.55:9000", "name", &error) &&
+          !NetworkDeviceDialog::deleteSavedDevices({"192.0.2.55:9000"}, &error) &&
+          readFile(NetworkDeviceDialog::savedDevicesFilePath()) == "{broken JSON",
+          "a damaged saved list is silently overwritten");
+    seedDevices();
+}
+
 static void testSelector() {
     std::vector<SavedNetworkDevice> saved;
     for (int i = 0; i < 500; ++i) {
@@ -181,6 +222,15 @@ static void testSelector() {
     const int row = results->currentIndex().row();
     press(search, Qt::Key_Down);
     check(results->currentIndex().row() == row + 1 && activations == 1, "arrow navigation selects prematurely");
+    const QString highlighted = results->currentIndex().data(Qt::UserRole).toString();
+    selector.setEntries(entries);
+    check(results->currentIndex().data(Qt::UserRole).toString() == highlighted,
+          "device discovery resets the keyboard-highlighted result");
+    auto updated = entries;
+    updated.front().device.state = DeviceState::Offline;
+    selector.setEntries(updated);
+    check(results->currentIndex().data(Qt::UserRole).toString() == highlighted,
+          "a state change resets the keyboard-highlighted result");
     press(search, Qt::Key_Escape);
     const QString artifacts = QString::fromUtf8(qgetenv("HC_DEVICE_PICKER_ARTIFACTS"));
     if (!artifacts.isEmpty()) {
@@ -369,6 +419,101 @@ static void testHubAndMainConsistency() {
     std::cout << "[RUN] Hub and MainWindow teardown" << std::endl;
 }
 
+static void testHubListManagement() {
+    seedDevices();
+    NetworkDeviceDialog hub;
+    auto updated = liveDevices;
+    updated.front().state = DeviceState::Offline;
+    hub.setDevices(updated);
+    hub.show();
+    auto* table = hub.findChild<QTableWidget*>("DeviceHubTable");
+    auto* search = hub.findChild<QLineEdit*>("DeviceHubSearch");
+    auto* address = hub.findChild<QLineEdit*>("DeviceHubAddress");
+    auto* name = hub.findChild<QLineEdit*>("DeviceHubName");
+    auto* save = hub.findChild<QPushButton*>("DeviceHubSave");
+    auto* copy = hub.findChild<QPushButton*>("DeviceHubCopy");
+    auto* rename = hub.findChild<QPushButton*>("DeviceHubRename");
+    auto* remove = hub.findChild<QPushButton*>("DeviceHubDeleteSelected");
+    auto* addMany = hub.findChild<QPushButton*>("DeviceHubAddMany");
+    check(table && search && address && name && save && copy && rename && remove && addMany,
+          "IP list management controls are missing");
+    int changes = 0, connections = 0, disconnections = 0;
+    QObject::connect(&hub, &NetworkDeviceDialog::devicesChanged, &hub, [&] { ++changes; });
+    hub.setOnConnect([&](const std::string&) { ++connections; });
+    hub.setOnDisconnect([&](const std::string&) { ++disconnections; });
+    address->setText("203.0.113.8:9020");
+    name->setText("  备用床头屏  ");
+    save->click();
+    auto stored = NetworkDeviceDialog::loadSavedDevices();
+    check(changes == 1 && connections == 0 && hub.isVisible() && stored.front().name == "备用床头屏" &&
+          stored.front().ip == "203.0.113.8" && stored.front().port == 9020,
+          "save-only did not persist the alias without connecting");
+
+    auto select = [&](const QStringList& endpoints) {
+        table->clearSelection();
+        for (int row = 0; row < table->rowCount(); ++row) {
+            if (endpoints.contains(checkedItem(table, row, 0)->data(Qt::UserRole).toString()))
+                table->selectionModel()->select(table->model()->index(row, 0),
+                    QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        }
+    };
+    select({"192.0.2.55:9000", "192.0.2.77:8710"});
+    check(table->selectionModel()->selectedRows().size() == 2, "IP list does not support multiple selection");
+    hub.setDevices(liveDevices);
+    check(table->selectionModel()->selectedRows().size() == 2, "discovery discards the selected IPs");
+    search->setText("备用设备");
+    copy->click();
+    check(QApplication::clipboard()->text() == "192.0.2.77:8710",
+          "copy includes hidden selections or omits the port");
+    search->clear();
+    select({"203.0.113.8:9020"});
+    bool edited = false;
+    QTimer::singleShot(0, &hub, [&] {
+        if (auto* dialog = hub.findChild<QInputDialog*>("DeviceHubRenameDialog")) {
+            dialog->setTextValue("");
+            edited = true;
+            dialog->accept();
+        }
+    });
+    rename->click();
+    stored = NetworkDeviceDialog::loadSavedDevices();
+    check(edited && stored.front().name.empty() && changes == 2, "editing cannot clear a saved remark");
+
+    bool imported = false, rejectedInvalid = false;
+    QTimer::singleShot(0, &hub, [&] {
+        auto* dialog = hub.findChild<QDialog*>("DeviceHubBatchDialog");
+        auto* input = dialog ? dialog->findChild<QPlainTextEdit*>("DeviceHubBatchTargets") : nullptr;
+        auto* buttons = dialog ? dialog->findChild<QDialogButtonBox*>() : nullptr;
+        if (!input || !buttons) { if (dialog) dialog->reject(); return; }
+        input->setPlainText("198.51.100.1\nbad IP");
+        rejectedInvalid = !buttons->button(QDialogButtonBox::Save)->isEnabled();
+        input->setPlainText("198.51.100.1\n198.51.100.1:8710\n198.51.100.1:9000\n# comment\n");
+        imported = buttons->button(QDialogButtonBox::Save)->isEnabled();
+        buttons->button(QDialogButtonBox::Save)->click();
+    });
+    addMany->click();
+    stored = NetworkDeviceDialog::loadSavedDevices();
+    check(imported && rejectedInvalid && changes == 3 && connections == 0 &&
+          std::count_if(stored.begin(), stored.end(), [](const auto& d) { return d.ip == "198.51.100.1"; }) == 2,
+          "batch save failed to deduplicate exact endpoints and retain distinct ports");
+
+    select({"192.0.2.55:9000", "192.0.2.77:8710"});
+    QTimer::singleShot(0, &hub, [] {
+        if (auto* question = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            question->button(QMessageBox::Yes)->click();
+    });
+    remove->click();
+    stored = NetworkDeviceDialog::loadSavedDevices();
+    check(changes == 4 && disconnections == 0 &&
+          std::none_of(stored.begin(), stored.end(), [](const auto& d) {
+              return d.ip == "192.0.2.77" || (d.ip == "192.0.2.55" && d.port == 9000);
+          }) && std::any_of(stored.begin(), stored.end(), [](const auto& d) {
+              return d.ip == "192.0.2.55" && d.port == 8710;
+          }), "batch deletion disconnects devices or removes an unselected port");
+    check(visibleRows(table) == 7, "deleting a live saved record hides the live device");
+    seedDevices();
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) { std::cout << "[Empty]\n"; return 0; }
 #ifdef Q_OS_WIN
@@ -402,12 +547,16 @@ int main(int argc, char** argv) {
         std::cout << "[RUN] DeviceCatalog merge and persistence" << std::endl;
         testMergeAndPersistence();
         std::cout << "[PASS] DeviceCatalog merge and persistence" << std::endl;
+        testBulkPersistence();
         std::cout << "[RUN] DeviceSelector search and activation" << std::endl;
         testSelector();
         std::cout << "[PASS] DeviceSelector search and activation" << std::endl;
         std::cout << "[RUN] DeviceSelector model replacement and teardown" << std::endl;
         testSelectorLifetime();
         std::cout << "[PASS] DeviceSelector model replacement and teardown" << std::endl;
+        std::cout << "[RUN] IP list management" << std::endl;
+        testHubListManagement();
+        std::cout << "[PASS] IP list management" << std::endl;
         std::cout << "[RUN] Device center and main selector consistency" << std::endl;
         testHubAndMainConsistency();
         std::cout << "[PASS] Device center and main selector consistency" << std::endl;

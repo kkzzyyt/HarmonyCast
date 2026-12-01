@@ -9,6 +9,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QScreen>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QVBoxLayout>
@@ -120,8 +121,21 @@ DeviceSelector::~DeviceSelector() {
 
 void DeviceSelector::setEntries(const std::vector<DeviceListEntry>& entries, const QString& preferredSerial) {
     const QString selected = preferredSerial.isEmpty() ? currentData().toString() : preferredSerial;
+    const QString highlighted = m_results->currentIndex().data(Qt::UserRole).toString();
+    const int scroll = m_results->verticalScrollBar()->value();
     const QSignalBlocker blocker(this);
     if (m_filter->sourceModel() != model()) m_filter->setSourceModel(model());
+    bool unchanged = count() == static_cast<int>(entries.size());
+    for (int row = 0; unchanged && row < count(); ++row) {
+        const auto& entry = entries[row];
+        unchanged = itemData(row).toString() == QString::fromStdString(entry.device.id()) &&
+            itemText(row) == entry.label() && itemData(row, SearchRole).toString() == entry.searchText();
+    }
+    if (unchanged) {
+        const int preferred = findData(selected);
+        if (preferred >= 0) setCurrentIndex(preferred);
+        return;
+    }
     clear();
     int firstConnected = -1;
     for (const auto& entry : entries) {
@@ -134,7 +148,13 @@ void DeviceSelector::setEntries(const std::vector<DeviceListEntry>& entries, con
     }
     const int preferred = findData(selected);
     setCurrentIndex(preferred >= 0 ? preferred : firstConnected >= 0 ? firstConnected : count() > 0 ? 0 : -1);
-    if (m_popup->isVisible()) updateFilter(m_search->text());
+    if (m_popup->isVisible()) {
+        updateFilter(m_search->text());
+        const int previous = findData(highlighted);
+        const auto index = m_filter->mapFromSource(model()->index(previous, 0));
+        if (index.isValid()) m_results->setCurrentIndex(index);
+        m_results->verticalScrollBar()->setValue(scroll);
+    }
 }
 
 void DeviceSelector::showPopup() {
